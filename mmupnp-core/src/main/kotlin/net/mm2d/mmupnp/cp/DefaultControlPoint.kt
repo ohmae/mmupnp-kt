@@ -1,0 +1,635 @@
+/*
+ * Copyright 2026 OHMAE Ryosuke
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package net.mm2d.mmupnp.cp
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableJob
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import net.mm2d.mmupnp.Device
+import net.mm2d.mmupnp.internal.http.HttpClient
+import net.mm2d.mmupnp.internal.net.HostResolver
+import net.mm2d.mmupnp.internal.net.NetworkInterfaceInfo
+import net.mm2d.mmupnp.internal.net.NetworkInterfaces
+import net.mm2d.mmupnp.internal.net.TargetUrlValidator
+import net.mm2d.mmupnp.internal.net.ignoreIoException
+import net.mm2d.mmupnp.internal.ssdp.SsdpInterfaceTransport
+import net.mm2d.mmupnp.internal.ssdp.SsdpMessage
+import net.mm2d.mmupnp.internal.toImmutableList
+import net.mm2d.mmupnp.internal.xml.DescriptionParser
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
+
+/**
+ * [ControlPoint] の標準実装。
+ */
+internal class DefaultControlPoint(
+    private val config: ControlPointConfig,
+    private val multicastPort: Int,
+    hostResolver: HostResolver,
+    private val timeSource: TimeSource = TimeSource.Monotonic,
+    private val expirationCheckInterval: Duration = EXPIRATION_CHECK_INTERVAL,
+    private val onStartupHook: (suspend () -> Unit)? = null,
+    private val onBeforeRegisterDevice: (suspend () -> Unit)? = null,
+    private val onFetchStarted: ((String) -> Unit)? = null,
+    private val onFetchFinished: ((String) -> Unit)? = null,
+    private val onAfterByebyeHandled: ((String) -> Unit)? = null,
+) : ControlPoint {
+    private data class TrackedDevice(
+        val device: Device,
+        val location: String,
+        val bootId: Int?,
+        val configId: Int?,
+        val expiresAt: TimeMark,
+        val registeredSequence: Long,
+    )
+
+    private class InFlightFetch(
+        val sequence: Long,
+        val location: String,
+        val udn: String?,
+    )
+
+    private val lifecycleMutex: Mutex = Mutex()
+    private val resourceLock: Any = Any()
+    private val stateLock: Any = Any()
+    private val closed: AtomicBoolean = AtomicBoolean(false)
+
+    private var activeSessionJob: CompletableJob? = null
+    private var eventSequence: Long = 0L
+    private val trackedDevices: LinkedHashMap<String, TrackedDevice> = linkedMapOf()
+    private val activeFetches: MutableList<InFlightFetch> = mutableListOf()
+    private val inFlightByLocation: MutableMap<String, InFlightFetch> = mutableMapOf()
+    private val minValidSequenceByUdn: MutableMap<String, Long> = mutableMapOf()
+
+    private val httpClient: HttpClient = HttpClient(
+        urlValidator = TargetUrlValidator(
+            policy = config.urlValidationPolicy,
+            allowLoopback = config.allowLoopback,
+            hostResolver = hostResolver,
+        ),
+        connectTimeout = config.httpConnectTimeout,
+        readTimeout = config.httpReadTimeout,
+        totalTimeout = config.httpTotalTimeout,
+        maxRedirects = config.maxRedirects,
+        maxHeaderBytes = config.maxHeaderBytes,
+        maxBodyBytes = config.maxBodyBytes,
+        userAgent = config.userAgent,
+    )
+
+    private val _isRunning: MutableStateFlow<Boolean> = MutableStateFlow(false)
+    private val _devices: MutableStateFlow<List<Device>> = MutableStateFlow(emptyList())
+    private val _events: MutableSharedFlow<DiscoveryEvent> = MutableSharedFlow(extraBufferCapacity = 64)
+
+    private var scopeJob: CompletableJob? = null
+    private val transports: MutableList<SsdpInterfaceTransport> = mutableListOf()
+
+    override val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+    override val devices: StateFlow<List<Device>> = _devices.asStateFlow()
+    override val events: SharedFlow<DiscoveryEvent> = _events.asSharedFlow()
+
+    override suspend fun start() {
+        lifecycleMutex.withLock {
+            if (closed.get()) {
+                throw IllegalStateException("ControlPoint is already closed")
+            }
+            if (_isRunning.value) {
+                return
+            }
+            val parentJob = config.coroutineContext[Job]
+            if (parentJob != null && !parentJob.isActive) {
+                throw CancellationException("Parent coroutine job is not active")
+            }
+            val childJob = SupervisorJob(parentJob)
+            val baseContext = config.coroutineContext.minusKey(Job)
+            val cpScope = CoroutineScope(Dispatchers.Default + baseContext + childJob)
+
+            val startedTransports = mutableListOf<SsdpInterfaceTransport>()
+            var lastError: Throwable? = null
+            try {
+                withContext(Dispatchers.IO) {
+                    val selectedInterfaces = NetworkInterfaces.selectIpv4Interfaces(
+                        configured = config.interfaces,
+                        allowLoopback = config.allowLoopback,
+                    )
+                    if (selectedInterfaces.isEmpty()) {
+                        throw IOException("No available IPv4 network interfaces for ControlPoint")
+                    }
+                    for (nif in selectedInterfaces) {
+                        coroutineContext.ensureActive()
+                        if (!childJob.isActive) {
+                            throw CancellationException("Parent coroutine job was cancelled during start")
+                        }
+                        val transport = SsdpInterfaceTransport(
+                            interfaceInfo = nif,
+                            multicastPort = multicastPort,
+                        )
+                        try {
+                            transport.start(
+                                scope = cpScope,
+                                onMulticastMessage = { message ->
+                                    handleSsdpMessage(
+                                        sessionJob = childJob,
+                                        message = message,
+                                        interfaceInfo = nif,
+                                        cpScope = cpScope,
+                                    )
+                                },
+                                onUnicastMessage = { message ->
+                                    handleSsdpMessage(
+                                        sessionJob = childJob,
+                                        message = message,
+                                        interfaceInfo = nif,
+                                        cpScope = cpScope,
+                                    )
+                                },
+                            )
+                            startedTransports.add(transport)
+                        } catch (e: Exception) {
+                            lastError = e
+                            transport.stop()
+                        }
+                    }
+                    if (startedTransports.isEmpty()) {
+                        throw IOException(
+                            "Failed to bind SSDP sockets on any IPv4 interface",
+                            lastError,
+                        )
+                    }
+                }
+                onStartupHook?.invoke()
+                currentCoroutineContext().ensureActive()
+                synchronized(resourceLock) {
+                    if (closed.get()) {
+                        throw IllegalStateException("ControlPoint is already closed")
+                    }
+                    if (!childJob.isActive) {
+                        throw CancellationException("Parent coroutine job was cancelled during start")
+                    }
+                    synchronized(stateLock) {
+                        eventSequence = 0L
+                        trackedDevices.clear()
+                        activeFetches.clear()
+                        inFlightByLocation.clear()
+                        minValidSequenceByUdn.clear()
+                        activeSessionJob = childJob
+                        _devices.value = emptyList()
+                    }
+                    scopeJob = childJob
+                    transports.addAll(startedTransports)
+                    _isRunning.value = true
+                }
+            } catch (e: Throwable) {
+                withContext(NonCancellable) {
+                    startedTransports.forEach { it.stop() }
+                    childJob.cancelAndJoin()
+                }
+                throw e
+            }
+
+            childJob.invokeOnCompletion {
+                releaseResources(expectedJob = childJob)
+            }
+
+            cpScope.launch {
+                while (isActive) {
+                    delay(expirationCheckInterval)
+                    evictExpiredDevices(sessionJob = childJob)
+                }
+            }
+        }
+    }
+
+    override suspend fun sendSearch(
+        target: SearchTarget,
+        mx: Duration,
+    ) {
+        val snapshot = synchronized(resourceLock) {
+            if (!_isRunning.value || closed.get()) {
+                throw IllegalStateException("ControlPoint is not running")
+            }
+            transports.toList()
+        }
+        val payload = SsdpMessage.buildSearchRequest(
+            st = target.value,
+            mx = mx,
+            userAgent = config.userAgent,
+            multicastPort = multicastPort,
+        )
+        for (transport in snapshot) {
+            ignoreIoException { transport.sendMulticast(payload) }
+        }
+    }
+
+    override suspend fun stop() {
+        withContext(NonCancellable) {
+            lifecycleMutex.withLock {
+                val jobToJoin = releaseResources(expectedJob = null)
+                jobToJoin?.cancelAndJoin()
+            }
+        }
+    }
+
+    override fun close() {
+        closed.set(true)
+        val jobToCancel = releaseResources(expectedJob = null)
+        jobToCancel?.cancel()
+    }
+
+    private fun releaseResources(
+        expectedJob: CompletableJob?,
+    ): CompletableJob? {
+        val currentJob: CompletableJob?
+        val currentTransports: List<SsdpInterfaceTransport>
+        synchronized(resourceLock) {
+            if (expectedJob != null && scopeJob !== expectedJob) {
+                return null
+            }
+            currentJob = scopeJob
+            scopeJob = null
+            currentTransports = transports.toList()
+            transports.clear()
+            synchronized(stateLock) {
+                activeSessionJob = null
+                eventSequence = 0L
+                trackedDevices.clear()
+                activeFetches.clear()
+                inFlightByLocation.clear()
+                minValidSequenceByUdn.clear()
+                _devices.value = emptyList()
+            }
+            _isRunning.value = false
+        }
+        currentTransports.forEach { it.stop() }
+        return currentJob
+    }
+
+    private fun handleSsdpMessage(
+        sessionJob: CompletableJob,
+        message: SsdpMessage,
+        interfaceInfo: NetworkInterfaceInfo,
+        cpScope: CoroutineScope,
+    ) {
+        when (message) {
+            is SsdpMessage.Response -> {
+                if (message.statusCode == 200) {
+                    handleDiscoveryNotice(
+                        sessionJob = sessionJob,
+                        message = message,
+                        interfaceInfo = interfaceInfo,
+                        cpScope = cpScope,
+                    )
+                }
+            }
+
+            is SsdpMessage.Request -> {
+                if (message.method != "NOTIFY") {
+                    return
+                }
+                when (message.nts?.lowercase()) {
+                    SsdpMessage.NTS_ALIVE,
+                    SsdpMessage.NTS_UPDATE,
+                    -> handleDiscoveryNotice(
+                        sessionJob = sessionJob,
+                        message = message,
+                        interfaceInfo = interfaceInfo,
+                        cpScope = cpScope,
+                    )
+
+                    SsdpMessage.NTS_BYEBYE -> handleByebye(
+                        sessionJob = sessionJob,
+                        message = message,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun handleDiscoveryNotice(
+        sessionJob: CompletableJob,
+        message: SsdpMessage,
+        interfaceInfo: NetworkInterfaceInfo,
+        cpScope: CoroutineScope,
+    ) {
+        val location = message.location ?: return
+        val noticeUdn = message.udn
+        val maxAge = message.cacheControlMaxAge ?: DEFAULT_MAX_AGE
+        val expiresAt = timeSource.markNow() + maxAge
+        val bootId = message.bootId
+        val configId = message.configId
+
+        val fetch: InFlightFetch? = synchronized(stateLock) {
+            if (activeSessionJob !== sessionJob) {
+                return
+            }
+            val existingEntry = trackedDevices.entries.firstOrNull { (_, tracked) ->
+                tracked.location == location
+            }
+            if (existingEntry != null &&
+                existingEntry.value.bootId == bootId &&
+                existingEntry.value.configId == configId
+            ) {
+                trackedDevices[existingEntry.key] = existingEntry.value.copy(expiresAt = expiresAt)
+                null
+            } else if (location in inFlightByLocation) {
+                null
+            } else {
+                val created = InFlightFetch(
+                    sequence = ++eventSequence,
+                    location = location,
+                    udn = noticeUdn,
+                )
+                activeFetches.add(created)
+                inFlightByLocation[location] = created
+                created
+            }
+        }
+        if (fetch == null) {
+            return
+        }
+
+        cpScope.launch {
+            onFetchStarted?.invoke(location)
+            try {
+                val device = fetchCompleteDevice(
+                    location = location,
+                    interfaceInfo = interfaceInfo,
+                )
+                onBeforeRegisterDevice?.invoke()
+                registerDevice(
+                    sessionJob = sessionJob,
+                    fetchSequence = fetch.sequence,
+                    noticeUdn = noticeUdn,
+                    device = device,
+                    location = location,
+                    bootId = bootId,
+                    configId = configId,
+                    expiresAt = expiresAt,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // 不正な LOCATION・到達不能・破損 XML は安全に無視する
+            } finally {
+                synchronized(stateLock) {
+                    if (activeSessionJob === sessionJob) {
+                        activeFetches.remove(fetch)
+                        if (inFlightByLocation[location] === fetch) {
+                            inFlightByLocation.remove(location)
+                        }
+                        pruneMinValidSequenceLocked()
+                    }
+                }
+                onFetchFinished?.invoke(location)
+            }
+        }
+    }
+
+    private suspend fun fetchCompleteDevice(
+        location: String,
+        interfaceInfo: NetworkInterfaceInfo,
+    ): Device {
+        val dddResponse = httpClient.get(
+            url = location,
+            sourceInterface = interfaceInfo,
+        )
+        if (dddResponse.statusCode !in 200..299) {
+            throw IllegalStateException("Unexpected HTTP status for DDD: ${dddResponse.statusCode}")
+        }
+        val parsed = DescriptionParser.parseDeviceDescription(
+            xml = dddResponse.bodyAsString(),
+            location = location,
+            effectiveUrl = dddResponse.finalUrl.ifBlank { location },
+        )
+        return populateServicesRecursively(
+            device = parsed,
+            interfaceInfo = interfaceInfo,
+        )
+    }
+
+    private suspend fun populateServicesRecursively(
+        device: Device,
+        interfaceInfo: NetworkInterfaceInfo,
+    ): Device {
+        val populatedServices = device.services.map { service ->
+            if (service.scpdUrl.isBlank()) {
+                service
+            } else {
+                val scpdDescription = try {
+                    val response = httpClient.get(
+                        url = service.scpdUrl,
+                        sourceInterface = interfaceInfo,
+                    )
+                    if (response.statusCode in 200..299) {
+                        DescriptionParser.parseServiceDescription(response.bodyAsString())
+                    } else {
+                        null
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (scpdDescription != null) {
+                    service.copy(description = scpdDescription)
+                } else {
+                    service
+                }
+            }
+        }
+        val populatedEmbedded = device.embeddedDevices.map { embedded ->
+            populateServicesRecursively(
+                device = embedded,
+                interfaceInfo = interfaceInfo,
+            )
+        }
+        return device.copy(
+            services = populatedServices,
+            embeddedDevices = populatedEmbedded,
+        )
+    }
+
+    private fun registerDevice(
+        sessionJob: CompletableJob,
+        fetchSequence: Long,
+        noticeUdn: String?,
+        device: Device,
+        location: String,
+        bootId: Int?,
+        configId: Int?,
+        expiresAt: TimeMark,
+    ) {
+        synchronized(stateLock) {
+            if (activeSessionJob !== sessionJob) {
+                return
+            }
+            val minValidForDevice = minValidSequenceByUdn[device.udn]
+            if (minValidForDevice != null && fetchSequence < minValidForDevice) {
+                return
+            }
+            if (noticeUdn != null && noticeUdn != device.udn) {
+                val minValidForNotice = minValidSequenceByUdn[noticeUdn]
+                if (minValidForNotice != null && fetchSequence < minValidForNotice) {
+                    return
+                }
+            }
+            val previous = trackedDevices[device.udn]
+            if (previous != null && fetchSequence < previous.registeredSequence) {
+                return
+            }
+            trackedDevices[device.udn] = TrackedDevice(
+                device = device,
+                location = location,
+                bootId = bootId,
+                configId = configId,
+                expiresAt = expiresAt,
+                registeredSequence = fetchSequence,
+            )
+            // 新記述の登録後に期限切れ削除されても、それより古い進行中取得が再登録しないよう下限を記録する
+            recordMinValidSequenceLocked(
+                udn = device.udn,
+                minValidSequence = fetchSequence,
+            )
+            val snapshot = trackedDevices.values.map { it.device }.toImmutableList()
+            val event = if (previous == null) {
+                DiscoveryEvent.Found(device)
+            } else {
+                DiscoveryEvent.Updated(device)
+            }
+            _devices.value = snapshot
+            _events.tryEmit(event)
+        }
+    }
+
+    private fun handleByebye(
+        sessionJob: CompletableJob,
+        message: SsdpMessage,
+    ) {
+        val udn = message.udn ?: return
+        var handled = false
+        synchronized(stateLock) {
+            if (activeSessionJob !== sessionJob) {
+                return
+            }
+            handled = true
+            val byebyeSeq = ++eventSequence
+            // 進行中の旧取得が存在する場合に限り、その判定に必要な期間だけ下限シーケンスを保持する
+            recordMinValidSequenceLocked(
+                udn = udn,
+                minValidSequence = byebyeSeq,
+            )
+            // 該当 UDN または USN 欠落（udn == null）の旧取得が同一 LOCATION の新規発見を塞がないよう解除する
+            val inFlightIterator = inFlightByLocation.entries.iterator()
+            while (inFlightIterator.hasNext()) {
+                val entry = inFlightIterator.next()
+                val existing = entry.value
+                if (existing.sequence < byebyeSeq && (existing.udn == udn || existing.udn == null)) {
+                    inFlightIterator.remove()
+                }
+            }
+            val removed = trackedDevices.remove(udn)?.device
+            if (removed != null) {
+                _devices.value = trackedDevices.values.map { it.device }.toImmutableList()
+                _events.tryEmit(DiscoveryEvent.Lost(removed))
+            }
+        }
+        if (handled) {
+            onAfterByebyeHandled?.invoke(udn)
+        }
+    }
+
+    private fun recordMinValidSequenceLocked(
+        udn: String,
+        minValidSequence: Long,
+    ) {
+        if (activeFetches.any { it.sequence < minValidSequence }) {
+            val current = minValidSequenceByUdn[udn]
+            if (current == null || minValidSequence > current) {
+                minValidSequenceByUdn[udn] = minValidSequence
+            }
+        }
+    }
+
+    private fun pruneMinValidSequenceLocked() {
+        val minActiveSequence = activeFetches.minOfOrNull { it.sequence }
+        if (minActiveSequence == null) {
+            minValidSequenceByUdn.clear()
+            return
+        }
+        val iterator = minValidSequenceByUdn.entries.iterator()
+        while (iterator.hasNext()) {
+            if (iterator.next().value <= minActiveSequence) {
+                iterator.remove()
+            }
+        }
+    }
+
+    internal fun pendingMinValidSequenceCountForTest(): Int =
+        synchronized(stateLock) { minValidSequenceByUdn.size }
+
+    private fun evictExpiredDevices(
+        sessionJob: CompletableJob,
+    ) {
+        synchronized(stateLock) {
+            if (activeSessionJob !== sessionJob) {
+                return
+            }
+            val expiredDevices = mutableListOf<Device>()
+            val iterator = trackedDevices.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                if (entry.value.expiresAt.hasPassedNow()) {
+                    expiredDevices.add(entry.value.device)
+                    iterator.remove()
+                }
+            }
+            if (expiredDevices.isNotEmpty()) {
+                _devices.value = trackedDevices.values.map { it.device }.toImmutableList()
+                for (device in expiredDevices) {
+                    _events.tryEmit(DiscoveryEvent.Lost(device))
+                }
+            }
+        }
+    }
+
+    private companion object {
+        val DEFAULT_MAX_AGE: Duration = 1800.seconds
+        val EXPIRATION_CHECK_INTERVAL: Duration = 1.seconds
+    }
+}

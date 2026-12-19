@@ -25,6 +25,7 @@ enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
 rootProject.name = "mmupnp-kt"
 include(
     ":mmupnp-core",
+    ":sample-android",
     ":sample-browser",
     ":sample-device",
 )

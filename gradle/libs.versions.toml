@@ -14,11 +14,14 @@ kotlinxCoroutines = "1.11.0"
 junit = "4.13.2"
 mockk = "1.14.13"
 truth = "1.4.5"
+androidxTestRunner = "1.7.0"
+androidxTestExtJunit = "1.3.0"
 
 ktlint = "1.8.0"
 
 [libraries]
 # classPath
+androidGradlePlugin = { group = "com.android.tools.build", name = "gradle", version.ref = "androidGradlePlugin" }
 kotlinGradlePlugin = { group = "org.jetbrains.kotlin", name = "kotlin-gradle-plugin", version.ref = "kotlin" }
 kotlinComposeGradlePlugin = { group = "org.jetbrains.kotlin", name = "compose-compiler-gradle-plugin", version.ref = "kotlin" }
 composeGradlePlugin = { group = "org.jetbrains.compose", name = "compose-gradle-plugin", version.ref = "composeMultiplatform" }
@@ -41,6 +44,8 @@ junit = { group = "junit", name = "junit", version.ref = "junit" }
 mockk = { module = "io.mockk:mockk", version.ref = "mockk" }
 truth = { group = "com.google.truth", name = "truth", version.ref = "truth" }
 kotlinxCoroutinesTest = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "kotlinxCoroutines" }
+androidxTestRunner = { group = "androidx.test", name = "runner", version.ref = "androidxTestRunner" }
+androidxTestExtJunit = { group = "androidx.test.ext", name = "junit", version.ref = "androidxTestExtJunit" }
 
 # dokkaPlugin
 dokkaAndroidDocumentationPlugin = { group = "org.jetbrains.dokka", name = "android-documentation-plugin", version.ref = "dokka" }
@@ -60,6 +65,7 @@ kotlinxValidator = { id = "org.jetbrains.kotlinx.binary-compatibility-validator"
 versionCatalogUpdate = { id = "nl.littlerobots.version-catalog-update", version.ref = "versionCatalogUpdate" }
 
 # build-logic
+mmupnpAndroidApplication = { id = "mmupnp.android.application", version = "unspecified" }
 mmupnpKotlinJvm = { id = "mmupnp.kotlin.jvm", version = "unspecified" }
 mmupnpKotlinLibrary = { id = "mmupnp.kotlin.library", version = "unspecified" }
 mmupnpComposeDesktop = { id = "mmupnp.compose.desktop", version = "unspecified" }

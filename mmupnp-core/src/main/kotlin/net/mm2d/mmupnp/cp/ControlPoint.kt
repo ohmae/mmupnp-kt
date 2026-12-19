@@ -1,0 +1,145 @@
+/*
+ * Copyright 2026 OHMAE Ryosuke
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package net.mm2d.mmupnp.cp
+
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import net.mm2d.mmupnp.Device
+import net.mm2d.mmupnp.internal.net.HostResolver
+import net.mm2d.mmupnp.internal.ssdp.SsdpMessage
+import java.io.IOException
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * UPnP ネットワーク上のデバイスを探索し、DDD / SCPD を取得・管理する ControlPoint。
+ *
+ * 発見されたデバイスは通信状態を持たない不変モデル [Device] として [devices] および
+ * [events] から公開される。テストや UI プレビュー用途で独自の Empty / Fake 実装を
+ * 定義できるようインターフェースとして公開している。
+ *
+ * ### ライフサイクル契約
+ * - [start] は対象 IPv4 インターフェースのうち少なくとも 1 つで SSDP 受信ソケットの起動に
+ *   成功した時点で稼働状態を公開して復帰する。利用可能な IPv4 インターフェースが存在しない場合、
+ *   またはすべてのインターフェースでバインドに失敗した場合は [IOException] を送出する。
+ *   起動途中で失敗またはキャンセル（外部の親 `Job` のキャンセルを含む）された場合は、
+ *   開いたソケットと内部 `Job` を解放し、[isRunning] は `false`、[devices] は空のまま復帰する。
+ * - [stop] は受信ソケットを閉じて内部コルーチンを終了し、[devices] をクリアしてから復帰する（再 [start] 可能）。
+ *   [stop] 復帰後、終了した起動セッションから [devices] や [events] が更新されることはない。
+ * - [close] はインスタンスを永続的に終了する終端操作である。呼び出し後は再び [start] できない
+ *   （呼び出すと [IllegalStateException]）。同期的にリソースを解放するため、優雅な停止が必要な場合は
+ *   先に [stop] を呼び出すこと。
+ * - [ControlPointConfig.coroutineContext] に外部の `Job` が含まれる場合、内部処理はその子
+ *   `SupervisorJob` として実行される。[stop] / [close] は外部 `Job` をキャンセルせず、
+ *   外部 `Job` がキャンセルされた場合は内部ソケットが自動的に解放されて停止状態へ遷移する。
+ */
+public interface ControlPoint : AutoCloseable {
+    /**
+     * ControlPoint が稼働中かどうかを表す状態。
+     */
+    public val isRunning: StateFlow<Boolean>
+
+    /**
+     * 現在認識しているルートデバイスの最新一覧（変更不可リスト）。
+     *
+     * [sendSearch] による `M-SEARCH` 応答だけでなく、機器からの受動的な `NOTIFY` 広告で
+     * 発見されたデバイスも含まれる。現在状態の正本は常にこのプロパティとする。
+     */
+    public val devices: StateFlow<List<Device>>
+
+    /**
+     * デバイスの発見・更新・消失の差分通知ストリーム。
+     *
+     * 購読開始前のイベントは再生されず、コレクターの処理が追いつかず内部バッファを超過した場合は
+     * 通知が取りこぼされ得る。現在認識している正確なデバイス一覧は [devices] から取得すること。
+     */
+    public val events: SharedFlow<DiscoveryEvent>
+
+    /**
+     * SSDP 受信および有効期限監視を開始する。
+     *
+     * 対象 IPv4 インターフェースのうち少なくとも 1 つでバインドと受信開始に成功すれば起動成功とし、
+     * [isRunning] を `true` にして復帰する。すでに稼働中の場合は何もせず復帰する。
+     * 起動途中で失敗またはキャンセルされた場合は途中まで開いたリソースをすべて解放する。
+     *
+     * @throws IOException 利用可能な IPv4 インターフェースがない、または全インターフェースで起動に失敗した場合
+     * @throws IllegalStateException [close] 済みのインスタンスに対して呼び出した場合
+     */
+    public suspend fun start()
+
+    /**
+     * SSDP 受信・監視を停止し、内部コルーチンとソケットを解放して [devices] をクリアする。
+     *
+     * 復帰時点で [isRunning] は `false`、[devices] は空リストとなり、全ソケットと内部コルーチンが
+     * 終了している。終了したセッションから [devices] や [events] が後から更新されることはない。
+     * 停止中または [close] 済みの場合は何もせず復帰する。
+     */
+    public suspend fun stop()
+
+    /**
+     * 稼働中の各インターフェースから SSDP `M-SEARCH` パケットの送信を試みて復帰する。
+     *
+     * UDP によるベストエフォート送信であり、正常復帰は送信試行の完了のみを示す
+     * （各インターフェースでの送信成功や機器への到達は保証しない）。また、[mx] の時間だけ
+     * 応答を待機したりデバイス一覧を返したりしない。機器からの応答は非同期に処理され、
+     * [devices] および [events] へ反映される。
+     *
+     * @param target 検索対象（既定は [SearchTarget.All]）
+     * @param mx 機器側に応答の最大ランダム遅延時間として通知する `MX` 値（1〜5 秒へ正規化される）
+     * @throws IllegalStateException 未起動または停止中（[isRunning] が `false`）の状態で呼び出した場合
+     */
+    public suspend fun sendSearch(
+        target: SearchTarget = SearchTarget.All,
+        mx: Duration = 3.seconds,
+    )
+
+    /**
+     * 現在認識しているデバイスから、指定した UDN に一致するデバイスを検索する。
+     */
+    public fun findDevice(
+        udn: String,
+    ): Device? {
+        for (device in devices.value) {
+            val found = device.findDeviceByUdn(udn)
+            if (found != null) {
+                return found
+            }
+        }
+        return null
+    }
+
+    /**
+     * インスタンスを永続的に終了し、保持しているソケットと内部コルーチンを解放する。
+     *
+     * この操作は終端操作であり、呼び出し後は再び [start] を呼び出すことはできない。
+     */
+    public override fun close()
+}
+
+/**
+ * 標準実装の [ControlPoint] インスタンスを生成する。
+ *
+ * @param config 動作設定
+ */
+public fun ControlPoint(
+    config: ControlPointConfig = ControlPointConfig(),
+): ControlPoint =
+    DefaultControlPoint(
+        config = config,
+        multicastPort = SsdpMessage.MULTICAST_PORT,
+        hostResolver = HostResolver.SYSTEM,
+    )

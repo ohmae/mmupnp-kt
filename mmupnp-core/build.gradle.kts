@@ -14,7 +14,7 @@ mavenPublishing {
 }
 
 dependencies {
-    implementation(libs.kotlinxCoroutinesCore)
+    api(libs.kotlinxCoroutinesCore)
     testImplementation(libs.junit)
     testImplementation(libs.mockk)
     testImplementation(libs.truth)

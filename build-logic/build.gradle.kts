@@ -3,6 +3,7 @@ plugins {
 }
 
 dependencies {
+    compileOnly(libs.androidGradlePlugin)
     compileOnly(libs.kotlinGradlePlugin)
     compileOnly(libs.kotlinComposeGradlePlugin)
     compileOnly(libs.composeGradlePlugin)
@@ -15,6 +16,10 @@ dependencies {
 
 gradlePlugin {
     plugins {
+        register("androidApplication") {
+            id = "mmupnp.android.application"
+            implementationClass = "mmupnp.AndroidApplicationPlugin"
+        }
         register("kotlinJvm") {
             id = "mmupnp.kotlin.jvm"
             implementationClass = "mmupnp.KotlinJvmPlugin"
