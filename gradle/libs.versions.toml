@@ -1,6 +1,7 @@
 [versions]
 androidGradlePlugin = "9.5.3"
 kotlin = "2.5.0"
+composeMultiplatform = "1.13.0"
 dokka = "2.3.1"
 kover = "0.9.11"
 dependencyGuard = "0.5.0"
@@ -19,6 +20,8 @@ ktlint = "1.8.0"
 [libraries]
 # classPath
 kotlinGradlePlugin = { group = "org.jetbrains.kotlin", name = "kotlin-gradle-plugin", version.ref = "kotlin" }
+kotlinComposeGradlePlugin = { group = "org.jetbrains.kotlin", name = "compose-compiler-gradle-plugin", version.ref = "kotlin" }
+composeGradlePlugin = { group = "org.jetbrains.compose", name = "compose-gradle-plugin", version.ref = "composeMultiplatform" }
 dokkaGradlePlugin = { group = "org.jetbrains.dokka", name = "dokka-gradle-plugin", version.ref = "dokka" }
 koverGradlePlugin = { module = "org.jetbrains.kotlinx:kover-gradle-plugin", version.ref = "kover" }
 dependencyGuardPlugin = { group = "com.dropbox.dependency-guard", name = "dependency-guard", version.ref = "dependencyGuard" }
@@ -28,6 +31,10 @@ ktlint = { group = "com.pinterest.ktlint", name = "ktlint-cli", version.ref = "k
 
 # implementation
 kotlinxCoroutinesCore = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-core", version.ref = "kotlinxCoroutines" }
+kotlinxCoroutinesSwing = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-swing", version.ref = "kotlinxCoroutines" }
+composeUi = { group = "org.jetbrains.compose.ui", name = "ui", version.ref = "composeMultiplatform" }
+composeFoundation = { group = "org.jetbrains.compose.foundation", name = "foundation", version.ref = "composeMultiplatform" }
+composeMaterial3 = { group = "org.jetbrains.compose.material3", name = "material3", version.ref = "composeMultiplatform" }
 
 # testImplementation
 junit = { group = "junit", name = "junit", version.ref = "junit" }
@@ -41,7 +48,9 @@ dokkaAndroidDocumentationPlugin = { group = "org.jetbrains.dokka", name = "andro
 [plugins]
 androidApplication = { id = "com.android.application", version.ref = "androidGradlePlugin" }
 androidLibrary = { id = "com.android.library", version.ref = "androidGradlePlugin" }
+kotlinJvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
 kotlinCompose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+composeMultiplatform = { id = "org.jetbrains.compose", version.ref = "composeMultiplatform" }
 dokka = { id = "org.jetbrains.dokka", version.ref = "dokka" }
 kover = { id = "org.jetbrains.kotlinx.kover", version.ref = "kover" }
 dependencyGuard = { id = "com.dropbox.dependency-guard", version.ref = "dependencyGuard" }
@@ -51,5 +60,13 @@ kotlinxValidator = { id = "org.jetbrains.kotlinx.binary-compatibility-validator"
 versionCatalogUpdate = { id = "nl.littlerobots.version-catalog-update", version.ref = "versionCatalogUpdate" }
 
 # build-logic
+mmupnpKotlinJvm = { id = "mmupnp.kotlin.jvm", version = "unspecified" }
+mmupnpKotlinLibrary = { id = "mmupnp.kotlin.library", version = "unspecified" }
+mmupnpComposeDesktop = { id = "mmupnp.compose.desktop", version = "unspecified" }
+mmupnpDokka = { id = "mmupnp.dokka", version = "unspecified" }
+mmupnpKover = { id = "mmupnp.kover", version = "unspecified" }
+mmupnpDependencyGuard = { id = "mmupnp.dependency.guard", version = "unspecified" }
+mmupnpBinaryCompatibility = { id = "mmupnp.binary.compatibility", version = "unspecified" }
+mmupnpMavenPublish = { id = "mmupnp.maven.publish", version = "unspecified" }
 
 [bundles]

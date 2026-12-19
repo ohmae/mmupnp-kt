@@ -5,6 +5,7 @@ plugins {
 @Suppress("UnstableApiUsage")
 dependencyResolutionManagement {
     repositories {
+        google()
         mavenCentral()
         gradlePluginPortal()
     }

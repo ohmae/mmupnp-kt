@@ -2,8 +2,12 @@ import nl.littlerobots.vcu.plugin.resolver.VersionSelectors
 import nl.littlerobots.vcu.plugin.versionCatalogUpdate
 
 plugins {
+    alias(libs.plugins.kotlinJvm) apply false
+    alias(libs.plugins.kotlinCompose) apply false
+    alias(libs.plugins.composeMultiplatform) apply false
     alias(libs.plugins.dokka)
-    alias(libs.plugins.kover) apply false
+    alias(libs.plugins.kover)
+    alias(libs.plugins.dependencyGuard) apply false
     alias(libs.plugins.kotlinxValidator) apply false
     alias(libs.plugins.vanniktechMavenPublish) apply false
     alias(libs.plugins.versionCatalogUpdate)
@@ -11,6 +15,7 @@ plugins {
 
 dependencies {
     dokka(projects.mmupnpCore)
+    kover(projects.mmupnpCore)
 }
 
 dokka {
@@ -31,7 +36,7 @@ dependencies {
     }
 }
 
-tasks.register<JavaExec>("ktlint") {
+val ktlintTask = tasks.register<JavaExec>("ktlint") {
     group = LifecycleBasePlugin.VERIFICATION_GROUP
     description = "Check Kotlin code style"
     classpath = ktlint
@@ -41,7 +46,10 @@ tasks.register<JavaExec>("ktlint") {
         "**.kts",
         "!**/build/**",
     )
-    isIgnoreExitValue = true
+}
+
+tasks.named("check") {
+    dependsOn(ktlintTask)
 }
 
 tasks.register<JavaExec>("ktlintFormat") {

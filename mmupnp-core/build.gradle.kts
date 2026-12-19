@@ -1,10 +1,12 @@
 plugins {
-    `java-library`
-    `maven-publish`
+    alias(libs.plugins.mmupnpKotlinLibrary)
+    alias(libs.plugins.mmupnpDokka)
+    alias(libs.plugins.mmupnpKover)
+    alias(libs.plugins.mmupnpDependencyGuard)
+    alias(libs.plugins.mmupnpMavenPublish)
 }
 
-publishing.publications.register<MavenPublication>("mavenJava") {
-    from(components["java"])
+mavenPublishing {
     pom {
         name.set("mmupnp-core - UPnP Library")
         description.set("Universal Plug and Play (UPnP) ControlPoint and DeviceHost library for Kotlin.")
