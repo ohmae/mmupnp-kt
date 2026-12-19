@@ -32,6 +32,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
+@Suppress("NonAsciiCharacters")
 class HeadlessDeviceMainTest {
     @Test
     fun `MSearchReplyCounter 送信成功とDDD読み取りが重なっても返信直後のDDDに返信が反映される`() {

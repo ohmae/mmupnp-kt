@@ -36,6 +36,7 @@ import org.junit.Test
 import java.io.IOException
 import kotlin.time.Duration
 
+@Suppress("NonAsciiCharacters")
 class SampleUpnpControllerTest {
     @Test
     fun `SampleUpnpController MulticastLock取得失敗時は必要フラグを巻き戻しエラー表示へ届ける`(): Unit =

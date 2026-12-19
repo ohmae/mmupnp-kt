@@ -52,7 +52,7 @@ import java.net.URI
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
-@Suppress("NonAsciiCharacters")
+@Suppress("NonAsciiCharacters", "TestFunctionName")
 @RunWith(AndroidJUnit4::class)
 class AndroidUpnpVerificationTest {
     private val context: Context
@@ -274,8 +274,8 @@ class AndroidUpnpVerificationTest {
         val interfaces = NetworkInterface.getNetworkInterfaces() ?: return emptySet()
         while (interfaces.hasMoreElements()) {
             val nic = interfaces.nextElement()
-            for (ifaceAddr in nic.interfaceAddresses) {
-                val ipv4 = ifaceAddr.address as? Inet4Address ?: continue
+            for (nifAddr in nic.interfaceAddresses) {
+                val ipv4 = nifAddr.address as? Inet4Address ?: continue
                 ipv4.hostAddress?.let { result.add(it) }
             }
         }

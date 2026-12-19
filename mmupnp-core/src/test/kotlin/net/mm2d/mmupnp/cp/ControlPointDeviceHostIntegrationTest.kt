@@ -276,12 +276,12 @@ class ControlPointDeviceHostIntegrationTest {
                     }
                 },
             )
-            val ifaceInfo = NetworkInterfaces.selectIpv4Interfaces(
+            val nifInfo = NetworkInterfaces.selectIpv4Interfaces(
                 configured = listOf(loopback),
                 allowLoopback = true,
             ).first()
             val sender = SsdpInterfaceTransport(
-                interfaceInfo = ifaceInfo,
+                interfaceInfo = nifInfo,
                 multicastPort = testMulticastPort,
             )
 
@@ -803,12 +803,12 @@ class ControlPointDeviceHostIntegrationTest {
                 multicastPort = testMulticastPort,
                 hostResolver = HostResolver.SYSTEM,
             )
-            val ifaceInfo = NetworkInterfaces.selectIpv4Interfaces(
+            val nifInfo = NetworkInterfaces.selectIpv4Interfaces(
                 configured = listOf(loopback),
                 allowLoopback = true,
             ).first()
             val sender = SsdpInterfaceTransport(
-                interfaceInfo = ifaceInfo,
+                interfaceInfo = nifInfo,
                 multicastPort = testMulticastPort,
             )
 
@@ -935,12 +935,12 @@ class ControlPointDeviceHostIntegrationTest {
                     }
                 },
             )
-            val ifaceInfo = NetworkInterfaces.selectIpv4Interfaces(
+            val nifInfo = NetworkInterfaces.selectIpv4Interfaces(
                 configured = listOf(loopback),
                 allowLoopback = true,
             ).first()
             val sender = SsdpInterfaceTransport(
-                interfaceInfo = ifaceInfo,
+                interfaceInfo = nifInfo,
                 multicastPort = testMulticastPort,
             )
 
@@ -1099,12 +1099,12 @@ class ControlPointDeviceHostIntegrationTest {
                     }
                 },
             )
-            val ifaceInfo = NetworkInterfaces.selectIpv4Interfaces(
+            val nifInfo = NetworkInterfaces.selectIpv4Interfaces(
                 configured = listOf(loopback),
                 allowLoopback = true,
             ).first()
             val sender = SsdpInterfaceTransport(
-                interfaceInfo = ifaceInfo,
+                interfaceInfo = nifInfo,
                 multicastPort = testMulticastPort,
             )
 
@@ -1271,12 +1271,12 @@ class ControlPointDeviceHostIntegrationTest {
                     }
                 },
             )
-            val ifaceInfo = NetworkInterfaces.selectIpv4Interfaces(
+            val nifInfo = NetworkInterfaces.selectIpv4Interfaces(
                 configured = listOf(loopback),
                 allowLoopback = true,
             ).first()
             val sender = SsdpInterfaceTransport(
-                interfaceInfo = ifaceInfo,
+                interfaceInfo = nifInfo,
                 multicastPort = testMulticastPort,
             )
 

@@ -24,6 +24,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,7 +49,6 @@ import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.coroutines.coroutineContext
 import kotlin.random.Random
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -136,14 +136,14 @@ internal class DefaultDeviceHost(
                     if (selectedInterfaces.isEmpty()) {
                         throw IOException("No available IPv4 network interfaces for DeviceHost")
                     }
-                    for (iface in selectedInterfaces) {
+                    for (nif in selectedInterfaces) {
                         coroutineContext.ensureActive()
                         if (!childJob.isActive) {
                             throw CancellationException("Parent coroutine job was cancelled during start")
                         }
                         val server = HttpServer(
                             port = config.port,
-                            bindAddress = iface.address,
+                            bindAddress = nif.address,
                             serverHeader = config.serverHeader,
                             readTimeout = config.httpReadTimeout,
                             totalTimeout = config.httpTotalTimeout,
@@ -153,16 +153,16 @@ internal class DefaultDeviceHost(
                             handler = ::handleHttpRequest,
                         )
                         val transport = SsdpInterfaceTransport(
-                            interfaceInfo = iface,
+                            interfaceInfo = nif,
                             multicastPort = multicastPort,
                         )
                         try {
                             val boundPort = server.start(hostScope)
                             onHttpServerBound?.invoke(boundPort)
-                            val ip = iface.address.hostAddress
+                            val ip = nif.address.hostAddress
                             val descriptionUrl = "http://$ip:$boundPort${DeviceHost.DESCRIPTION_PATH}"
                             val endpoint = HostedEndpoint(
-                                interfaceName = iface.networkInterface.name,
+                                interfaceName = nif.networkInterface.name,
                                 address = ip,
                                 port = boundPort,
                                 descriptionUrl = descriptionUrl,
@@ -201,7 +201,7 @@ internal class DefaultDeviceHost(
                 onBeforeInitialAdvertise?.invoke()
                 // 起動完了前に初回 ssdp:alive の送信を試みる（キャンセル時は catch で全解放する）
                 advertiseBindings(startedBindings)
-                coroutineContext.ensureActive()
+                currentCoroutineContext().ensureActive()
 
                 val endpointSnapshot = startedBindings.map { it.endpoint }.toImmutableList()
                 synchronized(resourceLock) {

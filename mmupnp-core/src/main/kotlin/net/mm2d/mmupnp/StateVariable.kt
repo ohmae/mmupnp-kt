@@ -75,9 +75,9 @@ public class StateVariable(
         var result = name.hashCode()
         result = 31 * result + dataType.hashCode()
         result = 31 * result + sendEvents.hashCode()
-        result = 31 * result + (defaultValue?.hashCode() ?: 0)
+        result = 31 * result + defaultValue.hashCode()
         result = 31 * result + allowedValues.hashCode()
-        result = 31 * result + (allowedValueRange?.hashCode() ?: 0)
+        result = 31 * result + allowedValueRange.hashCode()
         return result
     }
 
