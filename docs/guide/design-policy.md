@@ -43,8 +43,10 @@ Android 固有の制御（`WifiManager.MulticastLock` の取得、ネットワ�
 | モジュール | 役割 | 公開座標 / 備考 |
 | --- | --- | --- |
 | `:mmupnp-core` | UDA コアライブラリ（ControlPoint / DeviceHost） | `net.mm2d.mmupnp:mmupnp-core` |
-| `:sample-browser` | UPnP ブラウザ参考実装（Compose Desktop） | 非公開・動作確認および API 検証用 |
-| `:sample-device` | UPnP デバイス参考実装（Compose Desktop） | 非公開・動作確認および API 検証用 |
+| `:sample-browser` | UPnP ブラウザ参考実装（Compose Desktop） | 非公開・実用的実装例 |
+| `:sample-device` | UPnP デバイス参考実装（Compose Desktop） | 非公開・実用的実装例 |
+| `:verification:android` | Android 12 / 17 ランタイム・権限検証用最小アプリおよび計装テスト | 非公開・検証専用（サンプルと分離） |
+| `:verification:lan-responder` | 外部 LAN 疎通・権限検証用の応答相手ハーネス | 非公開・検証専用（サンプルと分離） |
 
 UPnP AV（MediaServer / MediaRenderer / DIDL-Lite 等）向けのライブラリは、
 UDA コアが完成・安定してから別モジュールとして追加を検討する。

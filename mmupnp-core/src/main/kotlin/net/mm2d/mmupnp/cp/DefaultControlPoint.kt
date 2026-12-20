@@ -325,7 +325,7 @@ internal class DefaultControlPoint(
                 when (message.nts?.lowercase()) {
                     SsdpMessage.NTS_ALIVE,
                     SsdpMessage.NTS_UPDATE,
-                        -> handleDiscoveryNotice(
+                    -> handleDiscoveryNotice(
                         sessionJob = sessionJob,
                         message = message,
                         interfaceInfo = interfaceInfo,
@@ -358,7 +358,7 @@ internal class DefaultControlPoint(
             if (activeSessionJob !== sessionJob) {
                 return
             }
-            val existingEntry = trackedDevices.entries.firstOrNull { [_, tracked] ->
+            val existingEntry = trackedDevices.entries.firstOrNull { (_, tracked) ->
                 tracked.location == location
             }
             if (existingEntry != null &&

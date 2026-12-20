@@ -52,7 +52,7 @@ internal class HttpHeaders private constructor(
     fun appendTo(
         builder: StringBuilder,
     ) {
-        for ([name, value] in entries) {
+        for ((name, value) in entries) {
             builder.append(name).append(": ").append(value).append("\r\n")
         }
     }
