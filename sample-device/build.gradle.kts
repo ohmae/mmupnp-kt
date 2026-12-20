@@ -5,6 +5,9 @@ plugins {
 dependencies {
     implementation(projects.mmupnpCore)
     implementation(libs.composeMaterial3)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.truth)
 }
 
 compose.desktop {

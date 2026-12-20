@@ -124,6 +124,78 @@ internal class TargetUrlValidator(
         )
     }
 
+    /**
+     * 稼働中のインターフェース候補集合を使って URL を 1 回の名前解決で検証し、
+     * 直接接続可能な [ValidatedEndpoint] と最適な送信元インターフェースの組を返す。
+     */
+    fun validateForInterfaces(
+        url: String,
+        candidates: List<NetworkInterfaceInfo>,
+    ): Pair<ValidatedEndpoint, NetworkInterfaceInfo?> {
+        if (candidates.isEmpty()) {
+            return validate(url = url, sourceInterface = null) to null
+        }
+        val uri = parseUri(url)
+        val scheme = uri.scheme?.lowercase()
+        if (scheme != "http") {
+            throw TargetUrlValidationException("Unsupported URL scheme: ${uri.scheme}")
+        }
+        if (uri.rawUserInfo != null) {
+            throw TargetUrlValidationException("URL must not contain userinfo")
+        }
+        val host = uri.host?.takeIf { it.isNotBlank() }
+            ?: throw TargetUrlValidationException("URL host is missing: $url")
+        val port = if (uri.port == -1) 80 else uri.port
+        if (port !in 1..65535) {
+            throw TargetUrlValidationException("Invalid port: $port")
+        }
+
+        val resolved = try {
+            hostResolver.resolveAll(host)
+        } catch (e: Exception) {
+            throw TargetUrlValidationException("Failed to resolve host: $host", e)
+        }
+        val ipv4Addresses = resolved.filterIsInstance<Inet4Address>()
+        if (ipv4Addresses.isEmpty()) {
+            throw TargetUrlValidationException("No IPv4 address resolved for host: $host")
+        }
+
+        var acceptedAddress: Inet4Address? = null
+        var matchedInterface: NetworkInterfaceInfo? = null
+        for (addr in ipv4Addresses) {
+            val sameSubnet = candidates.firstOrNull { it.isSameSubnet(addr) }
+            val fallback = when {
+                sameSubnet != null -> sameSubnet
+                addr.isLoopbackAddress -> candidates.firstOrNull { it.isLoopback }
+                else -> candidates.firstOrNull { !it.isLoopback } ?: candidates.first()
+            }
+            if (isAllowedAddress(address = addr, sourceInterface = fallback)) {
+                acceptedAddress = addr
+                matchedInterface = fallback
+                break
+            }
+        }
+        val accepted = acceptedAddress ?: throw TargetUrlValidationException(
+            "Target address is not allowed by policy $policy: $host ($ipv4Addresses)",
+        )
+
+        val hostHeader = if (port == 80) host else "$host:$port"
+        val rawPath = uri.rawPath?.takeIf { it.isNotEmpty() } ?: "/"
+        val requestTarget = if (uri.rawQuery != null) {
+            "$rawPath?${uri.rawQuery}"
+        } else {
+            rawPath
+        }
+        val endpoint = ValidatedEndpoint(
+            uri = uri,
+            hostHeader = hostHeader,
+            address = accepted,
+            port = port,
+            requestTarget = requestTarget,
+        )
+        return endpoint to matchedInterface
+    }
+
     private fun parseUri(
         url: String,
     ): URI =

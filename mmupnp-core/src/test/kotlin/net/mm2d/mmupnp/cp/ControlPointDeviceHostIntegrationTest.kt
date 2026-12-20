@@ -34,10 +34,13 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import net.mm2d.mmupnp.Action
+import net.mm2d.mmupnp.ActionResult
 import net.mm2d.mmupnp.Argument
 import net.mm2d.mmupnp.ArgumentDirection
 import net.mm2d.mmupnp.Device
+import net.mm2d.mmupnp.Service
 import net.mm2d.mmupnp.StateVariable
+import net.mm2d.mmupnp.host.ActionHandler
 import net.mm2d.mmupnp.host.DefaultDeviceHost
 import net.mm2d.mmupnp.host.DeviceDefinition
 import net.mm2d.mmupnp.host.DeviceHost
@@ -439,6 +442,20 @@ class ControlPointDeviceHostIntegrationTest {
             ) {
             }
 
+            override suspend fun invokeAction(
+                service: Service,
+                actionName: String,
+                arguments: Map<String, String>,
+            ): ActionResult =
+                ActionResult.Success()
+
+            override suspend fun subscribe(
+                service: Service,
+                requestedTimeout: Duration,
+                autoRenew: Boolean,
+            ): EventSubscription =
+                throw UnsupportedOperationException()
+
             override fun close() {
                 cpClosed = true
             }
@@ -448,6 +465,24 @@ class ControlPointDeviceHostIntegrationTest {
         val emptyHost: DeviceHost = object : DeviceHost {
             override val isRunning: StateFlow<Boolean> = MutableStateFlow(false)
             override val endpoints: StateFlow<List<HostedEndpoint>> = MutableStateFlow(emptyList())
+            override val subscriptionCount: StateFlow<Int> = MutableStateFlow(0)
+
+            override fun setActionHandler(
+                serviceId: String,
+                handler: ActionHandler?,
+            ) {
+            }
+
+            override fun updateStateVariables(
+                serviceId: String,
+                values: Map<String, String>,
+            ) {
+            }
+
+            override fun stateVariables(
+                serviceId: String,
+            ): Map<String, String> =
+                emptyMap()
 
             override suspend fun start() {
             }

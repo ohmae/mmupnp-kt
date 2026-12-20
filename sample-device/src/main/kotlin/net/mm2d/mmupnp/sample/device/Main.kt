@@ -48,15 +48,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import kotlinx.coroutines.launch
-import net.mm2d.mmupnp.Action
-import net.mm2d.mmupnp.Argument
-import net.mm2d.mmupnp.ArgumentDirection
-import net.mm2d.mmupnp.StateVariable
 import net.mm2d.mmupnp.Udn
-import net.mm2d.mmupnp.host.DeviceDefinition
-import net.mm2d.mmupnp.host.DeviceHost
 import net.mm2d.mmupnp.host.DeviceHostConfig
-import net.mm2d.mmupnp.host.ServiceDefinition
 
 /**
  * UPnP デバイス参考実装アプリケーションのエントリーポイント。
@@ -77,30 +70,30 @@ private fun DeviceApp() {
     var friendlyName by remember { mutableStateOf("mmupnp Sample Device") }
     var allowLoopback by remember { mutableStateOf(false) }
     var statusError by remember { mutableStateOf<String?>(null) }
+    var messageInput by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
 
-    val definition = remember(udn, friendlyName) {
-        buildSampleDefinition(
+    val controller = remember(udn, friendlyName, allowLoopback) {
+        SampleDeviceController(
             udn = udn,
             friendlyName = friendlyName,
-        )
-    }
-    val host = remember(definition, allowLoopback) {
-        DeviceHost(
-            device = definition,
             config = DeviceHostConfig(
                 allowLoopback = allowLoopback,
             ),
         )
     }
-    DisposableEffect(host) {
+    DisposableEffect(controller) {
         onDispose {
-            host.close()
+            controller.close()
         }
     }
 
-    val isRunning by host.isRunning.collectAsState()
-    val endpoints by host.endpoints.collectAsState()
-    val scope = rememberCoroutineScope()
+    val isRunning by controller.isRunning.collectAsState()
+    val endpoints by controller.endpoints.collectAsState()
+    val subscriptionCount by controller.subscriptionCount.collectAsState()
+    val lastMessage by controller.lastMessage.collectAsState()
+    val pingCount by controller.pingCount.collectAsState()
+    val actionLogs by controller.actionLogs.collectAsState()
 
     MaterialTheme {
         Surface(modifier = Modifier.fillMaxSize()) {
@@ -132,10 +125,10 @@ private fun DeviceApp() {
                             scope.launch {
                                 statusError = null
                                 if (isRunning) {
-                                    host.stop()
+                                    controller.stop()
                                 } else {
                                     try {
-                                        host.start()
+                                        controller.start()
                                     } catch (e: Exception) {
                                         statusError = e.message ?: e::class.simpleName
                                     }
@@ -150,7 +143,7 @@ private fun DeviceApp() {
                             scope.launch {
                                 statusError = null
                                 try {
-                                    host.advertise()
+                                    controller.advertise()
                                 } catch (e: Exception) {
                                     statusError = e.message ?: e::class.simpleName
                                 }
@@ -182,11 +175,39 @@ private fun DeviceApp() {
                 }
                 HorizontalDivider()
                 Text(
-                    text = "Status: ${if (isRunning) "Running" else "Stopped"}",
+                    text = "Status: ${if (isRunning) "Running" else "Stopped"} | " +
+                        "Subscribers: $subscriptionCount",
                     style = MaterialTheme.typography.titleMedium,
                 )
-                Text(text = "UDN: ${definition.udn}")
-                Text(text = "DeviceType: ${definition.deviceType}")
+                Text(text = "UDN: ${controller.definition.udn}")
+                Text(text = "DeviceType: ${controller.definition.deviceType}")
+                Text(text = "LastMessage: $lastMessage | PingCount: $pingCount")
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    OutlinedTextField(
+                        value = messageInput,
+                        onValueChange = { messageInput = it },
+                        label = { Text(text = "Update LastMessage (GENA NOTIFY)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Button(
+                        onClick = {
+                            val next = messageInput.trim()
+                            if (next.isNotEmpty()) {
+                                controller.updateMessage(next)
+                                messageInput = ""
+                            }
+                        },
+                    ) {
+                        Text(text = "Update & Notify")
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = "Endpoints (${endpoints.size})",
@@ -202,51 +223,25 @@ private fun DeviceApp() {
                         )
                     }
                 }
+                HorizontalDivider()
+                Text(
+                    text = "Recent SOAP Actions (${actionLogs.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                if (actionLogs.isEmpty()) {
+                    Text(
+                        text = "No actions received yet",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                } else {
+                    for (log in actionLogs) {
+                        Text(
+                            text = log,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
             }
         }
     }
 }
-
-private fun buildSampleDefinition(
-    udn: String,
-    friendlyName: String,
-): DeviceDefinition =
-    DeviceDefinition(
-        udn = udn,
-        deviceType = "urn:schemas-upnp-org:device:Basic:1",
-        friendlyName = friendlyName,
-        manufacturer = "mm2d.net",
-        modelName = "Sample Device",
-        services = listOf(
-            ServiceDefinition(
-                serviceType = "urn:schemas-upnp-org:service:Sample:1",
-                serviceId = "urn:upnp-org:serviceId:Sample",
-                actions = listOf(
-                    Action(
-                        name = "Ping",
-                        arguments = listOf(
-                            Argument(
-                                name = "Message",
-                                direction = ArgumentDirection.IN,
-                                relatedStateVariableName = "LastMessage",
-                            ),
-                            Argument(
-                                name = "Reply",
-                                direction = ArgumentDirection.OUT,
-                                relatedStateVariableName = "LastMessage",
-                                isReturnValue = true,
-                            ),
-                        ),
-                    ),
-                ),
-                stateVariables = listOf(
-                    StateVariable(
-                        name = "LastMessage",
-                        dataType = "string",
-                        sendEvents = true,
-                        defaultValue = "",
-                    ),
-                ),
-            ),
-        ),
-    )

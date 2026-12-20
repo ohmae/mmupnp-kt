@@ -17,6 +17,7 @@
 package net.mm2d.mmupnp.host
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +25,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -35,23 +38,43 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import net.mm2d.mmupnp.ActionResult
+import net.mm2d.mmupnp.SoapFaultException
+import net.mm2d.mmupnp.UpnpError
+import net.mm2d.mmupnp.UrlValidationPolicy
+import net.mm2d.mmupnp.internal.gena.GenaCallbackValidator
+import net.mm2d.mmupnp.internal.gena.GenaCodec
+import net.mm2d.mmupnp.internal.http.HttpClient
 import net.mm2d.mmupnp.internal.http.HttpHeaders
 import net.mm2d.mmupnp.internal.http.HttpRequest
 import net.mm2d.mmupnp.internal.http.HttpResponse
 import net.mm2d.mmupnp.internal.http.HttpServer
+import net.mm2d.mmupnp.internal.net.HostResolver
+import net.mm2d.mmupnp.internal.net.NetworkInterfaceInfo
 import net.mm2d.mmupnp.internal.net.NetworkInterfaces
+import net.mm2d.mmupnp.internal.net.TargetUrlValidationException
+import net.mm2d.mmupnp.internal.net.TargetUrlValidator
 import net.mm2d.mmupnp.internal.net.ignoreIoException
+import net.mm2d.mmupnp.internal.soap.SoapCodec
 import net.mm2d.mmupnp.internal.ssdp.SsdpInterfaceTransport
 import net.mm2d.mmupnp.internal.ssdp.SsdpMessage
 import net.mm2d.mmupnp.internal.toImmutableList
+import net.mm2d.mmupnp.internal.toImmutableMap
 import net.mm2d.mmupnp.internal.xml.DescriptionGenerator
+import net.mm2d.mmupnp.internal.xml.ResolvedHostedService
+import net.mm2d.mmupnp.internal.xml.XmlParseException
 import java.io.IOException
 import java.nio.charset.StandardCharsets
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 /**
  * [DeviceHost] の標準実装。
@@ -60,8 +83,12 @@ internal class DefaultDeviceHost(
     private val device: DeviceDefinition,
     private val config: DeviceHostConfig,
     private val multicastPort: Int,
+    hostResolver: HostResolver = HostResolver.SYSTEM,
+    private val timeSource: TimeSource = TimeSource.Monotonic,
+    private val subscriptionCheckInterval: Duration = SUBSCRIPTION_CHECK_INTERVAL,
     private val onBeforeInitialAdvertise: (suspend () -> Unit)? = null,
     private val onHttpServerBound: ((Int) -> Unit)? = null,
+    private val onBeforeSubscribeResponse: (suspend () -> Unit)? = null,
 ) : DeviceHost {
     private data class AdvertisedTarget(
         val nt: String,
@@ -72,6 +99,7 @@ internal class DefaultDeviceHost(
         val httpServer: HttpServer,
         val transport: SsdpInterfaceTransport,
         val endpoint: HostedEndpoint,
+        val interfaceInfo: NetworkInterfaceInfo,
     ) {
         fun stop() {
             transport.stop()
@@ -79,8 +107,25 @@ internal class DefaultDeviceHost(
         }
     }
 
+    private data class PendingNotification(
+        val seq: Long,
+        val properties: Map<String, String>,
+    )
+
+    private class ActiveSubscription(
+        val sid: String,
+        val serviceId: String,
+        val callbackUrls: List<String>,
+        val sourceInterface: NetworkInterfaceInfo,
+        var expiresAt: TimeMark,
+        var nextSeq: Long,
+        val deliveryChannel: Channel<PendingNotification>,
+        val deliveryJob: Job,
+    )
+
     private val lifecycleMutex: Mutex = Mutex()
     private val resourceLock: Any = Any()
+    private val stateLock: Any = Any()
     private val closed: AtomicBoolean = AtomicBoolean(false)
 
     private val bootIdCounter: AtomicInteger = AtomicInteger(
@@ -88,6 +133,19 @@ internal class DefaultDeviceHost(
     )
     private val configId: Int = 1
     private val resolvedServices = DescriptionGenerator.resolveServices(device)
+    private val servicesById: Map<String, ResolvedHostedService> =
+        resolvedServices.values.associateBy { it.definition.serviceId }
+    private val servicesByControlPath: Map<String, ResolvedHostedService> =
+        resolvedServices.values.associateBy { it.controlPath }
+    private val servicesByEventSubPath: Map<String, ResolvedHostedService> =
+        resolvedServices.values.associateBy { it.eventSubPath }
+    private val eventedVariablesByServiceId: Map<String, Set<String>> =
+        resolvedServices.values.associate { resolved ->
+            resolved.definition.serviceId to resolved.definition.stateVariables
+                .filter { it.sendEvents }
+                .map { it.name }
+                .toSet()
+        }
     private val dddXmlBytes: ByteArray = DescriptionGenerator
         .generateDeviceDescription(
             device = device,
@@ -100,14 +158,106 @@ internal class DefaultDeviceHost(
     }
     private val advertisedTargets: List<AdvertisedTarget> = buildAdvertisedTargets(device)
 
+    private val callbackValidator: GenaCallbackValidator = GenaCallbackValidator(hostResolver = hostResolver)
+    private val eventHttpClient: HttpClient = HttpClient(
+        urlValidator = TargetUrlValidator(
+            policy = UrlValidationPolicy.LOCAL_NETWORK_ONLY,
+            allowLoopback = config.allowLoopback,
+            hostResolver = hostResolver,
+        ),
+        connectTimeout = minOf(config.eventDeliveryTimeout, 5.seconds),
+        readTimeout = config.eventDeliveryTimeout,
+        totalTimeout = config.eventDeliveryTimeout,
+        maxRedirects = 0,
+        maxHeaderBytes = config.maxHeaderBytes,
+        maxBodyBytes = config.maxBodyBytes,
+        userAgent = "",
+    )
+
+    private val actionHandlers: MutableMap<String, ActionHandler> = mutableMapOf()
+    private val stateValuesByServiceId: Map<String, LinkedHashMap<String, String>> =
+        resolvedServices.values.associate { resolved ->
+            val map = linkedMapOf<String, String>()
+            for (variable in resolved.definition.stateVariables) {
+                map[variable.name] = variable.defaultValue.orEmpty()
+            }
+            resolved.definition.serviceId to map
+        }
+    private val subscriptionsBySid: LinkedHashMap<String, ActiveSubscription> = linkedMapOf()
+
     private val _isRunning: MutableStateFlow<Boolean> = MutableStateFlow(false)
     private val _endpoints: MutableStateFlow<List<HostedEndpoint>> = MutableStateFlow(emptyList())
+    private val _subscriptionCount: MutableStateFlow<Int> = MutableStateFlow(0)
 
     private var scopeJob: CompletableJob? = null
     private val boundInterfaces: MutableList<BoundInterface> = mutableListOf()
 
     override val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
     override val endpoints: StateFlow<List<HostedEndpoint>> = _endpoints.asStateFlow()
+    override val subscriptionCount: StateFlow<Int> = _subscriptionCount.asStateFlow()
+
+    override fun setActionHandler(
+        serviceId: String,
+        handler: ActionHandler?,
+    ) {
+        requireServiceExists(serviceId)
+        synchronized(stateLock) {
+            if (handler == null) {
+                actionHandlers.remove(serviceId)
+            } else {
+                actionHandlers[serviceId] = handler
+            }
+        }
+    }
+
+    override fun updateStateVariables(
+        serviceId: String,
+        values: Map<String, String>,
+    ) {
+        requireServiceExists(serviceId)
+        if (values.isEmpty()) {
+            return
+        }
+        val eventedNames = eventedVariablesByServiceId.getValue(serviceId)
+        synchronized(stateLock) {
+            val stateMap = stateValuesByServiceId.getValue(serviceId)
+            val changedEvented = linkedMapOf<String, String>()
+            for ((name, value) in values) {
+                if (name in stateMap) {
+                    stateMap[name] = value
+                }
+                if (name in eventedNames) {
+                    changedEvented[name] = value
+                }
+            }
+            if (changedEvented.isEmpty()) {
+                return
+            }
+            evictExpiredSubscriptionsLocked()
+            val payload = changedEvented.toImmutableMap()
+            for (sub in subscriptionsBySid.values) {
+                if (sub.serviceId == serviceId) {
+                    val seq = sub.nextSeq
+                    sub.nextSeq = GenaCodec.nextEventKey(seq)
+                    sub.deliveryChannel.trySend(
+                        PendingNotification(
+                            seq = seq,
+                            properties = payload,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    override fun stateVariables(
+        serviceId: String,
+    ): Map<String, String> {
+        requireServiceExists(serviceId)
+        return synchronized(stateLock) {
+            stateValuesByServiceId.getValue(serviceId).toImmutableMap()
+        }
+    }
 
     override suspend fun start() {
         lifecycleMutex.withLock {
@@ -150,7 +300,14 @@ internal class DefaultDeviceHost(
                             maxHeaderBytes = config.maxHeaderBytes,
                             maxBodyBytes = config.maxBodyBytes,
                             maxConcurrentConnections = config.maxConcurrentConnections,
-                            handler = ::handleHttpRequest,
+                            allowedMethods = HOST_ALLOWED_METHODS,
+                            handler = { request ->
+                                handleHttpRequest(
+                                    request = request,
+                                    sourceInterface = nif,
+                                    hostScope = hostScope,
+                                )
+                            },
                         )
                         val transport = SsdpInterfaceTransport(
                             interfaceInfo = nif,
@@ -183,6 +340,7 @@ internal class DefaultDeviceHost(
                                     httpServer = server,
                                     transport = transport,
                                     endpoint = endpoint,
+                                    interfaceInfo = nif,
                                 ),
                             )
                         } catch (e: Exception) {
@@ -218,6 +376,7 @@ internal class DefaultDeviceHost(
                 }
             } catch (e: Throwable) {
                 withContext(NonCancellable) {
+                    clearAllSubscriptions()
                     startedBindings.forEach { it.stop() }
                     childJob.cancelAndJoin()
                 }
@@ -234,6 +393,15 @@ internal class DefaultDeviceHost(
                     delay(interval)
                     val snapshot = synchronized(resourceLock) { boundInterfaces.toList() }
                     advertiseBindings(snapshot)
+                }
+            }
+
+            hostScope.launch {
+                while (isActive) {
+                    delay(subscriptionCheckInterval)
+                    synchronized(stateLock) {
+                        evictExpiredSubscriptionsLocked()
+                    }
                 }
             }
         }
@@ -290,8 +458,39 @@ internal class DefaultDeviceHost(
             _endpoints.value = emptyList()
             _isRunning.value = false
         }
+        clearAllSubscriptions()
         currentBindings.forEach { it.stop() }
         return currentJob
+    }
+
+    private fun clearAllSubscriptions() {
+        val toClose = synchronized(stateLock) {
+            val copy = subscriptionsBySid.values.toList()
+            subscriptionsBySid.clear()
+            _subscriptionCount.value = 0
+            copy
+        }
+        for (sub in toClose) {
+            sub.deliveryChannel.close()
+            sub.deliveryJob.cancel()
+        }
+    }
+
+    private fun evictExpiredSubscriptionsLocked() {
+        var removedAny = false
+        val iterator = subscriptionsBySid.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if (entry.value.expiresAt.hasPassedNow()) {
+                entry.value.deliveryChannel.close()
+                entry.value.deliveryJob.cancel()
+                iterator.remove()
+                removedAny = true
+            }
+        }
+        if (removedAny) {
+            _subscriptionCount.value = subscriptionsBySid.size
+        }
     }
 
     private suspend fun advertiseBindings(
@@ -387,27 +586,454 @@ internal class DefaultDeviceHost(
         }
     }
 
-    private fun handleHttpRequest(
+    private suspend fun handleHttpRequest(
         request: HttpRequest,
+        sourceInterface: NetworkInterfaceInfo,
+        hostScope: CoroutineScope,
     ): HttpResponse {
         val path = request.target.substringBefore('?')
+        return when (request.method) {
+            "GET", "HEAD" -> handleDescriptionRequest(request, path)
+
+            "POST" -> {
+                val service = servicesByControlPath[path]
+                    ?: return HttpServer.simpleErrorResponse(404, "Not Found")
+                handleSoapRequest(
+                    request = request,
+                    service = service,
+                )
+            }
+
+            "SUBSCRIBE" -> {
+                val service = servicesByEventSubPath[path]
+                    ?: return HttpServer.simpleErrorResponse(404, "Not Found")
+                handleSubscribeRequest(
+                    request = request,
+                    service = service,
+                    sourceInterface = sourceInterface,
+                    hostScope = hostScope,
+                )
+            }
+
+            "UNSUBSCRIBE" -> {
+                val service = servicesByEventSubPath[path]
+                    ?: return HttpServer.simpleErrorResponse(404, "Not Found")
+                handleUnsubscribeRequest(
+                    request = request,
+                    service = service,
+                )
+            }
+
+            else -> HttpServer.simpleErrorResponse(405, "Method Not Allowed")
+        }
+    }
+
+    private fun handleDescriptionRequest(
+        request: HttpRequest,
+        path: String,
+    ): HttpResponse {
         val body = when (path) {
             DeviceHost.DESCRIPTION_PATH -> dddXmlBytes
             else -> scpdByPath[path]
         }
         if (body == null) {
-            return HttpServer.simpleErrorResponse(
-                statusCode = 404,
-                reasonPhrase = "Not Found",
-            )
+            return if (path in servicesByControlPath || path in servicesByEventSubPath) {
+                HttpServer.simpleErrorResponse(405, "Method Not Allowed")
+            } else {
+                HttpServer.simpleErrorResponse(404, "Not Found")
+            }
         }
         return HttpResponse(
             version = request.version,
             statusCode = 200,
             reasonPhrase = "OK",
-            headers = HttpHeaders.of("CONTENT-TYPE" to "text/xml; charset=\"utf-8\""),
+            headers = HttpHeaders.of("CONTENT-TYPE" to SoapCodec.CONTENT_TYPE_XML_UTF8),
             body = body,
         )
+    }
+
+    private suspend fun handleSoapRequest(
+        request: HttpRequest,
+        service: ResolvedHostedService,
+    ): HttpResponse {
+        // UDA 1.1 §3.2.1: text/xml 以外は 415 Unsupported Media Type を返す
+        if (!SoapCodec.isXmlContentType(request.headers["Content-Type"])) {
+            return HttpServer.simpleErrorResponse(415, "Unsupported Media Type")
+        }
+        if (SoapCodec.parseSoapActionHeader(request.headers["SOAPACTION"]) == null) {
+            return HttpServer.simpleErrorResponse(400, "Bad Request")
+        }
+        val parsed = try {
+            SoapCodec.parseActionRequest(
+                xml = request.bodyAsString(),
+                soapActionHeader = request.headers["SOAPACTION"],
+            )
+        } catch (_: XmlParseException) {
+            return soapFaultResponse(
+                request = request,
+                fault = ActionResult.Fault(UpnpError.INVALID_ARGS),
+            )
+        }
+
+        if (!isCompatibleServiceType(parsed.serviceType, service.definition.serviceType)) {
+            return soapFaultResponse(
+                request = request,
+                fault = ActionResult.Fault(UpnpError.INVALID_ACTION),
+            )
+        }
+        val actionDef = service.definition.actions.firstOrNull { it.name == parsed.actionName }
+            ?: return soapFaultResponse(
+                request = request,
+                fault = ActionResult.Fault(UpnpError.INVALID_ACTION),
+            )
+        val validatedArguments = SoapCodec.validateInputArguments(
+            rawArguments = parsed.rawArguments,
+            actionDefinition = actionDef,
+        ) ?: return soapFaultResponse(
+            request = request,
+            fault = ActionResult.Fault(UpnpError.INVALID_ARGS),
+        )
+        val handler = synchronized(stateLock) {
+            actionHandlers[service.definition.serviceId]
+        } ?: return soapFaultResponse(
+            request = request,
+            fault = ActionResult.Fault(UpnpError.ACTION_FAILED),
+        )
+
+        val result = try {
+            handler.handle(
+                ActionRequest(
+                    serviceId = service.definition.serviceId,
+                    serviceType = parsed.serviceType,
+                    actionName = parsed.actionName,
+                    arguments = validatedArguments,
+                ),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SoapFaultException) {
+            ActionResult.Fault(
+                error = e.error,
+                faultCode = e.faultCode,
+                faultString = e.faultString,
+            )
+        } catch (_: Exception) {
+            ActionResult.Fault(UpnpError.ACTION_FAILED)
+        }
+
+        return when (result) {
+            is ActionResult.Success -> {
+                val xml = SoapCodec.buildActionResponse(
+                    serviceType = parsed.serviceType,
+                    actionName = parsed.actionName,
+                    arguments = result.arguments,
+                    actionDefinition = actionDef,
+                )
+                HttpResponse(
+                    version = request.version,
+                    statusCode = 200,
+                    reasonPhrase = "OK",
+                    headers = HttpHeaders.of("CONTENT-TYPE" to SoapCodec.CONTENT_TYPE_XML_UTF8),
+                    body = xml.toByteArray(StandardCharsets.UTF_8),
+                )
+            }
+
+            is ActionResult.Fault -> soapFaultResponse(
+                request = request,
+                fault = result,
+            )
+        }
+    }
+
+    private fun soapFaultResponse(
+        request: HttpRequest,
+        fault: ActionResult.Fault,
+    ): HttpResponse {
+        val xml = SoapCodec.buildFaultResponse(fault)
+        return HttpResponse(
+            version = request.version,
+            statusCode = 500,
+            reasonPhrase = "Internal Server Error",
+            headers = HttpHeaders.of("CONTENT-TYPE" to SoapCodec.CONTENT_TYPE_XML_UTF8),
+            body = xml.toByteArray(StandardCharsets.UTF_8),
+        )
+    }
+
+    private suspend fun handleSubscribeRequest(
+        request: HttpRequest,
+        service: ResolvedHostedService,
+        sourceInterface: NetworkInterfaceInfo,
+        hostScope: CoroutineScope,
+    ): HttpResponse {
+        val sidHeader = request.headers["SID"]?.trim()
+        val ntHeader = request.headers["NT"]?.trim()
+        val callbackHeader = request.headers["CALLBACK"]?.trim()
+
+        // UDA 1.1 Table 4-4 / 4-5: SID と NT / CALLBACK の併用は 400
+        if (!sidHeader.isNullOrEmpty() && (!ntHeader.isNullOrEmpty() || !callbackHeader.isNullOrEmpty())) {
+            return HttpServer.simpleErrorResponse(400, "Incompatible header fields")
+        }
+
+        val actualTimeout = resolveSubscriptionTimeout(request.headers["TIMEOUT"])
+
+        if (!sidHeader.isNullOrEmpty()) {
+            // 購読更新（SUBSCRIBE with SID）
+            val renewed = synchronized(stateLock) {
+                evictExpiredSubscriptionsLocked()
+                val existing = subscriptionsBySid[sidHeader]
+                if (existing == null || existing.serviceId != service.definition.serviceId) {
+                    false
+                } else {
+                    existing.expiresAt = timeSource.markNow() + actualTimeout
+                    true
+                }
+            }
+            if (!renewed) {
+                return HttpServer.simpleErrorResponse(412, "Precondition Failed")
+            }
+            return HttpResponse(
+                version = request.version,
+                statusCode = 200,
+                reasonPhrase = "OK",
+                headers = HttpHeaders.of(
+                    "SID" to sidHeader,
+                    "TIMEOUT" to GenaCodec.formatTimeoutHeader(actualTimeout),
+                ),
+            )
+        }
+
+        // 新規購読（SUBSCRIBE with NT and CALLBACK）
+        if (ntHeader != GenaCodec.NT_UPNP_EVENT) {
+            return HttpServer.simpleErrorResponse(412, "Precondition Failed")
+        }
+        val callbackUrls = GenaCodec.parseCallbackUrls(callbackHeader)
+            ?: return HttpServer.simpleErrorResponse(412, "Precondition Failed")
+
+        // UDA 2.0 改訂版 §4.1.1: 全 CALLBACK URL が同一ネットワークセグメントに属することを検証する
+        try {
+            callbackValidator.validateAll(
+                urls = callbackUrls,
+                sourceInterface = sourceInterface,
+            )
+        } catch (_: TargetUrlValidationException) {
+            return HttpServer.simpleErrorResponse(412, "Precondition Failed")
+        }
+
+        val serviceId = service.definition.serviceId
+        val sid = "uuid:${UUID.randomUUID()}"
+        val initialGate = CompletableDeferred<Boolean>()
+
+        val registered = synchronized(stateLock) {
+            evictExpiredSubscriptionsLocked()
+            val countForService = subscriptionsBySid.values.count { it.serviceId == serviceId }
+            if (countForService >= config.maxSubscriptionsPerService) {
+                return HttpServer.simpleErrorResponse(503, "Service Unavailable")
+            }
+            val eventedNames = eventedVariablesByServiceId.getValue(serviceId)
+            val stateMap = stateValuesByServiceId.getValue(serviceId)
+            val initialProperties = linkedMapOf<String, String>()
+            for (name in eventedNames) {
+                initialProperties[name] = stateMap[name].orEmpty()
+            }
+            // SEQ: 0 の初期イベントは差分通知チャネルと分離し、通知集中時でも消失しないようにする
+            val initialNotification = PendingNotification(
+                seq = 0L,
+                properties = initialProperties.toImmutableMap(),
+            )
+            val channel = Channel<PendingNotification>(
+                capacity = SUBSCRIPTION_QUEUE_CAPACITY,
+                onBufferOverflow = BufferOverflow.DROP_OLDEST,
+            )
+            val deliveryJob = hostScope.launch {
+                val responseSent = withTimeoutOrNull(config.httpTotalTimeout) {
+                    initialGate.await()
+                } ?: false
+                if (!responseSent) {
+                    removeSubscriptionBySid(sid)
+                    return@launch
+                }
+                deliverNotification(
+                    sid = sid,
+                    notification = initialNotification,
+                    callbackUrls = callbackUrls,
+                    sourceInterface = sourceInterface,
+                )
+                for (notification in channel) {
+                    deliverNotification(
+                        sid = sid,
+                        notification = notification,
+                        callbackUrls = callbackUrls,
+                        sourceInterface = sourceInterface,
+                    )
+                }
+            }
+            subscriptionsBySid[sid] = ActiveSubscription(
+                sid = sid,
+                serviceId = serviceId,
+                callbackUrls = callbackUrls,
+                sourceInterface = sourceInterface,
+                expiresAt = timeSource.markNow() + actualTimeout,
+                nextSeq = 1L,
+                deliveryChannel = channel,
+                deliveryJob = deliveryJob,
+            )
+            _subscriptionCount.value = subscriptionsBySid.size
+            true
+        }
+        if (!registered) {
+            return HttpServer.simpleErrorResponse(503, "Service Unavailable")
+        }
+
+        onBeforeSubscribeResponse?.invoke()
+
+        return HttpResponse(
+            version = request.version,
+            statusCode = 200,
+            reasonPhrase = "OK",
+            headers = HttpHeaders.of(
+                "SID" to sid,
+                "TIMEOUT" to GenaCodec.formatTimeoutHeader(actualTimeout),
+            ),
+            onAfterClose = { sent ->
+                // UDA 1.1 §4.1.2: SUBSCRIBE 応答送信・TCP FIN 完了後に SEQ: 0 初期イベント配信を開始する
+                initialGate.complete(sent)
+            },
+        )
+    }
+
+    private fun handleUnsubscribeRequest(
+        request: HttpRequest,
+        service: ResolvedHostedService,
+    ): HttpResponse {
+        val sidHeader = request.headers["SID"]?.trim()
+        val ntHeader = request.headers["NT"]?.trim()
+        val callbackHeader = request.headers["CALLBACK"]?.trim()
+
+        // UDA 1.1 Table 4-6: SID と NT / CALLBACK の併用は 400
+        if (!sidHeader.isNullOrEmpty() && (!ntHeader.isNullOrEmpty() || !callbackHeader.isNullOrEmpty())) {
+            return HttpServer.simpleErrorResponse(400, "Incompatible header fields")
+        }
+        if (sidHeader.isNullOrEmpty()) {
+            return HttpServer.simpleErrorResponse(412, "Precondition Failed")
+        }
+
+        val removed = synchronized(stateLock) {
+            evictExpiredSubscriptionsLocked()
+            val existing = subscriptionsBySid[sidHeader]
+            if (existing == null || existing.serviceId != service.definition.serviceId) {
+                null
+            } else {
+                subscriptionsBySid.remove(sidHeader)
+                _subscriptionCount.value = subscriptionsBySid.size
+                existing
+            }
+        } ?: return HttpServer.simpleErrorResponse(412, "Precondition Failed")
+
+        removed.deliveryChannel.close()
+        removed.deliveryJob.cancel()
+        return HttpResponse(
+            version = request.version,
+            statusCode = 200,
+            reasonPhrase = "OK",
+            headers = HttpHeaders.EMPTY,
+        )
+    }
+
+    private fun removeSubscriptionBySid(
+        sid: String,
+    ) {
+        val removed = synchronized(stateLock) {
+            val existing = subscriptionsBySid.remove(sid)
+            if (existing != null) {
+                _subscriptionCount.value = subscriptionsBySid.size
+            }
+            existing
+        }
+        removed?.deliveryChannel?.close()
+    }
+
+    private suspend fun deliverNotification(
+        sid: String,
+        notification: PendingNotification,
+        callbackUrls: List<String>,
+        sourceInterface: NetworkInterfaceInfo,
+    ) {
+        val bodyBytes = GenaCodec
+            .buildPropertySetXml(notification.properties)
+            .toByteArray(StandardCharsets.UTF_8)
+        val headers = HttpHeaders.of(
+            "CONTENT-TYPE" to SoapCodec.CONTENT_TYPE_XML_UTF8,
+            "NT" to GenaCodec.NT_UPNP_EVENT,
+            "NTS" to GenaCodec.NTS_PROPCHANGE,
+            "SID" to sid,
+            "SEQ" to notification.seq.toString(),
+        )
+        for (url in callbackUrls) {
+            val endpoint = try {
+                // 配信時にも毎回検証し、検証済み IP へ直接接続して DNS リバインディングを防ぐ
+                withContext(Dispatchers.IO) {
+                    callbackValidator.validateSingle(
+                        url = url,
+                        sourceInterface = sourceInterface,
+                    )
+                }
+            } catch (_: TargetUrlValidationException) {
+                continue
+            }
+            val delivered = try {
+                val response = eventHttpClient.requestValidated(
+                    method = "NOTIFY",
+                    endpoint = endpoint,
+                    headers = headers,
+                    body = bodyBytes,
+                )
+                response.statusCode in 200..299
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (delivered) {
+                return
+            }
+        }
+    }
+
+    private fun resolveSubscriptionTimeout(
+        header: String?,
+    ): Duration {
+        val requested = GenaCodec.parseTimeoutHeader(header)
+            ?: config.defaultSubscriptionTimeout
+        val maxAllowed = config.maxSubscriptionTimeout.coerceAtLeast(1.seconds)
+        return requested.coerceIn(1.seconds, maxAllowed)
+    }
+
+    private fun requireServiceExists(
+        serviceId: String,
+    ) {
+        if (serviceId !in servicesById) {
+            throw IllegalArgumentException("Unknown serviceId: $serviceId")
+        }
+    }
+
+    private fun isCompatibleServiceType(
+        requested: String,
+        defined: String,
+    ): Boolean {
+        if (requested == defined) {
+            return true
+        }
+        val reqColon = requested.lastIndexOf(':')
+        val defColon = defined.lastIndexOf(':')
+        if (reqColon <= 0 || defColon <= 0) {
+            return false
+        }
+        if (requested.substring(0, reqColon) != defined.substring(0, defColon)) {
+            return false
+        }
+        val reqVersion = requested.substring(reqColon + 1).toIntOrNull() ?: return false
+        val defVersion = defined.substring(defColon + 1).toIntOrNull() ?: return false
+        return reqVersion in 1..defVersion
     }
 
     private fun buildAdvertisedTargets(
@@ -449,5 +1075,11 @@ internal class DefaultDeviceHost(
         }
         visit(root)
         return targets
+    }
+
+    private companion object {
+        val HOST_ALLOWED_METHODS: Set<String> = setOf("GET", "HEAD", "POST", "SUBSCRIBE", "UNSUBSCRIBE")
+        val SUBSCRIPTION_CHECK_INTERVAL: Duration = 5.seconds
+        const val SUBSCRIPTION_QUEUE_CAPACITY: Int = 64
     }
 }

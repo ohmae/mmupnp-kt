@@ -16,9 +16,17 @@
 
 package net.mm2d.mmupnp.cp
 
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withContext
+import net.mm2d.mmupnp.Action
+import net.mm2d.mmupnp.ActionResult
 import net.mm2d.mmupnp.Device
+import net.mm2d.mmupnp.Service
 import net.mm2d.mmupnp.internal.net.HostResolver
 import net.mm2d.mmupnp.internal.ssdp.SsdpMessage
 import java.io.IOException
@@ -121,6 +129,99 @@ public interface ControlPoint : AutoCloseable {
         }
         return null
     }
+
+    /**
+     * 指定したサービスの SOAP アクションを呼び出し、実行結果を返す。
+     *
+     * [service] の `controlUrl` に対して [ControlPointConfig.urlValidationPolicy] に基づく
+     * 接続先検証を行ったうえで HTTP `POST` リクエストを送信する。
+     * [service] に取得済みの SCPD 定義が含まれる場合、入力引数は SCPD の定義順で送信される。
+     *
+     * UPnP プロトコル上の SOAP Fault（HTTP 500 + `<Fault>`）は [ActionResult.Fault] として返却し、
+     * 通信エラー・タイムアウト・URL 検証拒否・想定外の HTTP ステータスや破損応答は [IOException] を送出する。
+     *
+     * @param service 呼び出し対象のサービス
+     * @param actionName 実行するアクション名
+     * @param arguments 入力引数名と値のマップ
+     * @return アクションの実行結果（[ActionResult.Success] または [ActionResult.Fault]）
+     * @throws IllegalArgumentException `service.controlUrl` または [actionName] が空の場合
+     * @throws IllegalStateException [close] 済みのインスタンスに対して呼び出した場合
+     * @throws IOException 通信エラー、URL 検証拒否、または解釈不能な応答を受信した場合
+     */
+    public suspend fun invokeAction(
+        service: Service,
+        actionName: String,
+        arguments: Map<String, String> = emptyMap(),
+    ): ActionResult
+
+    /**
+     * 指定したサービスの [Action] モデルを用いて SOAP アクションを呼び出す。
+     *
+     * 動作仕様および例外契約は文字列でアクション名を指定する [invokeAction] と同一である。
+     */
+    public suspend fun invokeAction(
+        service: Service,
+        action: Action,
+        arguments: Map<String, String> = emptyMap(),
+    ): ActionResult =
+        invokeAction(
+            service = service,
+            actionName = action.name,
+            arguments = arguments,
+        )
+
+    /**
+     * 指定したサービスの GENA イベント購読を開始し、購読ハンドル [EventSubscription] を返す。
+     *
+     * 対象サービスの `eventSubUrl` に到達可能な稼働中 IPv4 インターフェース上で
+     * イベント受信サーバーを待機させ、`SUBSCRIBE` 要求を送信する。
+     * 初期イベント（`SEQ: 0`）を取りこぼさないよう、送信前に受信チャネルを確保したうえで購読を確立する。
+     *
+     * [autoRenew] が `true`（既定）の場合、デバイスから確定された有効期間の半分を目安に
+     * 自動で購読更新を行う。自動更新に失敗した場合は購読を解除し、[EventSubscription.events] を
+     * 例外で終了させる。[stop] または [close] が呼ばれた場合はすべての有効な購読が終了する。
+     *
+     * @param service 購読対象のサービス
+     * @param requestedTimeout 要求する購読有効期間（既定 300 秒）
+     * @param autoRenew 有効期限前に自動で購読更新を行うか（既定 `true`）
+     * @return 確立された購読ハンドル
+     * @throws IllegalArgumentException `service.eventSubUrl` が空の場合
+     * @throws IllegalStateException 未起動・停止中（[isRunning] が `false`）または [close] 済みの場合
+     * @throws IOException URL 検証拒否、通信エラー、またはデバイスが購読を拒否した場合
+     */
+    public suspend fun subscribe(
+        service: Service,
+        requestedTimeout: Duration = EventSubscription.DEFAULT_TIMEOUT,
+        autoRenew: Boolean = true,
+    ): EventSubscription
+
+    /**
+     * 指定したサービスの GENA イベント通知を [Flow] として購読・観測する。
+     *
+     * 収集開始時に [subscribe]（自動更新有効）を開始して受信した [EventMessage] を順次送出し、
+     * 収集がキャンセルまたは終了すると `UNSUBSCRIBE` のベストエフォート送信を行って購読を解放する。
+     *
+     * @param service 購読対象のサービス
+     * @param requestedTimeout 要求する購読有効期間（既定 300 秒）
+     */
+    public fun observeEvents(
+        service: Service,
+        requestedTimeout: Duration = EventSubscription.DEFAULT_TIMEOUT,
+    ): Flow<EventMessage> =
+        flow {
+            val subscription = subscribe(
+                service = service,
+                requestedTimeout = requestedTimeout,
+                autoRenew = true,
+            )
+            try {
+                emitAll(subscription.events)
+            } finally {
+                withContext(NonCancellable) {
+                    subscription.unsubscribe()
+                }
+            }
+        }
 
     /**
      * インスタンスを永続的に終了し、保持しているソケットと内部コルーチンを解放する。

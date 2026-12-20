@@ -53,6 +53,7 @@ internal class HttpServer(
     private val maxHeaderBytes: Int,
     private val maxBodyBytes: Int,
     private val maxConcurrentConnections: Int,
+    private val allowedMethods: Set<String> = DEFAULT_ALLOWED_METHODS,
     private val handler: suspend (HttpRequest) -> HttpResponse,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val clientDispatcher: CoroutineDispatcher = ioDispatcher,
@@ -116,11 +117,13 @@ internal class HttpServer(
                     var handedOff = false
                     try {
                         val clientJob = launch(clientDispatcher) {
+                            var afterClose: (() -> Unit)? = null
                             try {
-                                handleClient(client)
+                                afterClose = handleClient(client)
                             } finally {
                                 closeClient(client)
                             }
+                            afterClose?.invoke()
                         }
                         clientJob.invokeOnCompletion {
                             closeClient(client)
@@ -174,7 +177,7 @@ internal class HttpServer(
 
     private suspend fun handleClient(
         client: Socket,
-    ) {
+    ): (() -> Unit)? {
         val cancelWatcher = CoroutineScope(currentCoroutineContext()).launch(Dispatchers.Unconfined) {
             try {
                 awaitCancellation()
@@ -208,7 +211,7 @@ internal class HttpServer(
                         reasonPhrase = "Bad Request",
                     ),
                 )
-                return
+                return null
             }
 
             val response = if (!isSafeTargetPath(request.target)) {
@@ -216,7 +219,7 @@ internal class HttpServer(
                     statusCode = 400,
                     reasonPhrase = "Bad Request",
                 )
-            } else if (request.method != "GET" && request.method != "HEAD") {
+            } else if (request.method !in allowedMethods) {
                 simpleErrorResponse(
                     statusCode = 405,
                     reasonPhrase = "Method Not Allowed",
@@ -224,14 +227,29 @@ internal class HttpServer(
             } else {
                 handler(request)
             }
-            writeResponse(
-                socket = client,
-                requestVersion = request.version,
-                isHead = request.method == "HEAD",
-                response = response,
-            )
+            val callback = response.onAfterClose
+            return try {
+                writeResponse(
+                    socket = client,
+                    requestVersion = request.version,
+                    isHead = request.method == "HEAD",
+                    response = response,
+                )
+                if (callback != null) {
+                    { callback(true) }
+                } else {
+                    null
+                }
+            } catch (_: Exception) {
+                if (callback != null) {
+                    { callback(false) }
+                } else {
+                    null
+                }
+            }
         } catch (_: Exception) {
             // 接続切断やタイムアウト時は静かにクローズする
+            return null
         } finally {
             cancelWatcher.cancel()
         }
@@ -269,6 +287,9 @@ internal class HttpServer(
                 add("CONNECTION" to "close")
             }
         }
+        val wireHeaders = HttpHeaders.fromList(headers)
+        wireHeaders.validateForWire()
+        HttpHeaders.validateHeaderValue(response.reasonPhrase)
         val headerBuilder = StringBuilder()
         headerBuilder
             .append(wireVersion.wireValue)
@@ -277,7 +298,7 @@ internal class HttpServer(
             .append(' ')
             .append(response.reasonPhrase)
             .append("\r\n")
-        HttpHeaders.fromList(headers).appendTo(headerBuilder)
+        wireHeaders.appendTo(headerBuilder)
         headerBuilder.append("\r\n")
 
         val output = socket.getOutputStream()
@@ -290,6 +311,7 @@ internal class HttpServer(
 
     companion object {
         private val HTTP_DATE_FORMATTER: DateTimeFormatter = DateTimeFormatter.RFC_1123_DATE_TIME
+        private val DEFAULT_ALLOWED_METHODS: Set<String> = setOf("GET", "HEAD")
 
         internal fun httpDateNow(): String =
             ZonedDateTime.now(ZoneOffset.UTC).format(HTTP_DATE_FORMATTER)

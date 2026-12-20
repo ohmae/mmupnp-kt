@@ -55,16 +55,24 @@ internal class HttpClient(
         url: String,
         sourceInterface: NetworkInterfaceInfo? = null,
     ): HttpResponse =
-        execute(
+        request(
             method = "GET",
             url = url,
+            followRedirects = true,
             sourceInterface = sourceInterface,
         )
 
-    private suspend fun execute(
+    /**
+     * 指定した URL に対して任意の HTTP メソッド・ヘッダ・ボディでリクエストを送信する。
+     */
+    suspend fun request(
         method: String,
         url: String,
-        sourceInterface: NetworkInterfaceInfo?,
+        headers: HttpHeaders = HttpHeaders.EMPTY,
+        body: ByteArray = ByteArray(0),
+        followRedirects: Boolean = false,
+        sourceInterface: NetworkInterfaceInfo? = null,
+        includeUserAgent: Boolean = true,
     ): HttpResponse =
         withContext(ioDispatcher) {
             val startedAt = TimeSource.Monotonic.markNow()
@@ -79,9 +87,12 @@ internal class HttpClient(
                 val response = executeSingleHop(
                     method = method,
                     endpoint = endpoint,
+                    extraHeaders = headers,
+                    body = body,
+                    includeUserAgent = includeUserAgent,
                     startedAt = startedAt,
                 )
-                if (!isRedirectStatus(response.statusCode)) {
+                if (!followRedirects || !isRedirectStatus(response.statusCode)) {
                     return@withContext response.copy(finalUrl = endpoint.uri.toString())
                 }
                 val location = response.headers["Location"]?.takeIf { it.isNotBlank() }
@@ -96,11 +107,46 @@ internal class HttpClient(
             error("Unreachable")
         }
 
+    /**
+     * すでに接続先検証を終えた [ValidatedEndpoint] に対して単一ホップの HTTP リクエストを送信する。
+     *
+     * DeviceHost からの GENA `NOTIFY` 配信など、独自の厳格な検証規則を通過した宛先へ直接接続する用途に使う。
+     */
+    suspend fun requestValidated(
+        method: String,
+        endpoint: ValidatedEndpoint,
+        headers: HttpHeaders = HttpHeaders.EMPTY,
+        body: ByteArray = ByteArray(0),
+        includeUserAgent: Boolean = false,
+    ): HttpResponse =
+        withContext(ioDispatcher) {
+            val startedAt = TimeSource.Monotonic.markNow()
+            executeSingleHop(
+                method = method,
+                endpoint = endpoint,
+                extraHeaders = headers,
+                body = body,
+                includeUserAgent = includeUserAgent,
+                startedAt = startedAt,
+            ).copy(finalUrl = endpoint.uri.toString())
+        }
+
     private suspend fun executeSingleHop(
         method: String,
         endpoint: ValidatedEndpoint,
+        extraHeaders: HttpHeaders,
+        body: ByteArray,
+        includeUserAgent: Boolean,
         startedAt: TimeSource.Monotonic.ValueTimeMark,
     ): HttpResponse {
+        // ソケット接続前にリクエストラインおよび全ヘッダを検証し、改行・制御文字混入を送信前に拒否する
+        val headerBytes = buildRequestHeaderBytes(
+            method = method,
+            endpoint = endpoint,
+            extraHeaders = extraHeaders,
+            bodyLength = body.size,
+            includeUserAgent = includeUserAgent,
+        )
         val socket = Socket()
         return withCancellableResource(
             resource = socket,
@@ -119,12 +165,11 @@ internal class HttpClient(
                 connectMillis,
             )
 
-            val requestBytes = buildRequestBytes(
-                method = method,
-                endpoint = endpoint,
-            )
             val output = socket.getOutputStream()
-            output.write(requestBytes)
+            output.write(headerBytes)
+            if (body.isNotEmpty()) {
+                output.write(body)
+            }
             output.flush()
 
             val deadline = DeadlineGuard(
@@ -144,18 +189,39 @@ internal class HttpClient(
         }
     }
 
-    private fun buildRequestBytes(
+    private fun buildRequestHeaderBytes(
         method: String,
         endpoint: ValidatedEndpoint,
+        extraHeaders: HttpHeaders,
+        bodyLength: Int,
+        includeUserAgent: Boolean,
     ): ByteArray {
-        val headers = HttpHeaders.of(
-            "HOST" to endpoint.hostHeader,
-            "USER-AGENT" to userAgent,
-            "CONNECTION" to "close",
-        )
+        HttpHeaders.validateStartLineToken(method, "method")
+        HttpHeaders.validateStartLineToken(endpoint.requestTarget, "request-target")
+        val merged = buildList {
+            add("HOST" to endpoint.hostHeader)
+            if (includeUserAgent && !extraHeaders.contains("USER-AGENT") && userAgent.isNotEmpty()) {
+                add("USER-AGENT" to userAgent)
+            }
+            for ((name, value) in extraHeaders.entries) {
+                if (!name.equals("HOST", ignoreCase = true) &&
+                    !name.equals("CONNECTION", ignoreCase = true) &&
+                    !name.equals("CONTENT-LENGTH", ignoreCase = true) &&
+                    !name.equals("TRANSFER-ENCODING", ignoreCase = true)
+                ) {
+                    add(name to value)
+                }
+            }
+            if (bodyLength > 0 || method.equals("POST", ignoreCase = true)) {
+                add("CONTENT-LENGTH" to bodyLength.toString())
+            }
+            add("CONNECTION" to "close")
+        }
+        val wireHeaders = HttpHeaders.fromList(merged)
+        wireHeaders.validateForWire()
         val builder = StringBuilder()
         builder.append(method).append(' ').append(endpoint.requestTarget).append(" HTTP/1.1\r\n")
-        headers.appendTo(builder)
+        wireHeaders.appendTo(builder)
         builder.append("\r\n")
         return builder.toString().toByteArray(StandardCharsets.ISO_8859_1)
     }

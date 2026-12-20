@@ -38,18 +38,23 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import net.mm2d.mmupnp.ActionResult
 import net.mm2d.mmupnp.Device
+import net.mm2d.mmupnp.Service
 import net.mm2d.mmupnp.internal.http.HttpClient
+import net.mm2d.mmupnp.internal.http.HttpHeaders
 import net.mm2d.mmupnp.internal.net.HostResolver
 import net.mm2d.mmupnp.internal.net.NetworkInterfaceInfo
 import net.mm2d.mmupnp.internal.net.NetworkInterfaces
 import net.mm2d.mmupnp.internal.net.TargetUrlValidator
 import net.mm2d.mmupnp.internal.net.ignoreIoException
+import net.mm2d.mmupnp.internal.soap.SoapCodec
 import net.mm2d.mmupnp.internal.ssdp.SsdpInterfaceTransport
 import net.mm2d.mmupnp.internal.ssdp.SsdpMessage
 import net.mm2d.mmupnp.internal.toImmutableList
 import net.mm2d.mmupnp.internal.xml.DescriptionParser
 import java.io.IOException
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -70,6 +75,11 @@ internal class DefaultControlPoint(
     private val onFetchStarted: ((String) -> Unit)? = null,
     private val onFetchFinished: ((String) -> Unit)? = null,
     private val onAfterByebyeHandled: ((String) -> Unit)? = null,
+    private val onAfterCallbackServerStarted: (suspend (Int) -> Unit)? = null,
+    private val onBeforeAutoRenewLock: (suspend () -> Unit)? = null,
+    private val onAutoRenewSkippedStaleGeneration: (() -> Unit)? = null,
+    private val onNotifyWaitingForRenew: (() -> Unit)? = null,
+    private val onAfterExpirationSweep: (() -> Unit)? = null,
 ) : ControlPoint {
     private data class TrackedDevice(
         val device: Device,
@@ -98,12 +108,13 @@ internal class DefaultControlPoint(
     private val inFlightByLocation: MutableMap<String, InFlightFetch> = mutableMapOf()
     private val minValidSequenceByUdn: MutableMap<String, Long> = mutableMapOf()
 
+    private val urlValidator: TargetUrlValidator = TargetUrlValidator(
+        policy = config.urlValidationPolicy,
+        allowLoopback = config.allowLoopback,
+        hostResolver = hostResolver,
+    )
     private val httpClient: HttpClient = HttpClient(
-        urlValidator = TargetUrlValidator(
-            policy = config.urlValidationPolicy,
-            allowLoopback = config.allowLoopback,
-            hostResolver = hostResolver,
-        ),
+        urlValidator = urlValidator,
         connectTimeout = config.httpConnectTimeout,
         readTimeout = config.httpReadTimeout,
         totalTimeout = config.httpTotalTimeout,
@@ -111,6 +122,18 @@ internal class DefaultControlPoint(
         maxHeaderBytes = config.maxHeaderBytes,
         maxBodyBytes = config.maxBodyBytes,
         userAgent = config.userAgent,
+    )
+    private val genaEventManager: GenaEventManager = GenaEventManager(
+        config = config,
+        httpClient = httpClient,
+        urlValidator = urlValidator,
+        timeSource = timeSource,
+        expirationCheckInterval = expirationCheckInterval,
+        onAfterCallbackServerStarted = onAfterCallbackServerStarted,
+        onBeforeAutoRenewLock = onBeforeAutoRenewLock,
+        onAutoRenewSkippedStaleGeneration = onAutoRenewSkippedStaleGeneration,
+        onNotifyWaitingForRenew = onNotifyWaitingForRenew,
+        onAfterExpirationSweep = onAfterExpirationSweep,
     )
 
     private val _isRunning: MutableStateFlow<Boolean> = MutableStateFlow(false)
@@ -141,6 +164,7 @@ internal class DefaultControlPoint(
             val cpScope = CoroutineScope(Dispatchers.Default + baseContext + childJob)
 
             val startedTransports = mutableListOf<SsdpInterfaceTransport>()
+            val startedInterfaces = mutableListOf<NetworkInterfaceInfo>()
             var lastError: Throwable? = null
             try {
                 withContext(Dispatchers.IO) {
@@ -181,6 +205,7 @@ internal class DefaultControlPoint(
                                 },
                             )
                             startedTransports.add(transport)
+                            startedInterfaces.add(nif)
                         } catch (e: Exception) {
                             lastError = e
                             transport.stop()
@@ -213,6 +238,11 @@ internal class DefaultControlPoint(
                     }
                     scopeJob = childJob
                     transports.addAll(startedTransports)
+                    genaEventManager.attachSession(
+                        sessionJob = childJob,
+                        scope = cpScope,
+                        interfaces = startedInterfaces,
+                    )
                     _isRunning.value = true
                 }
             } catch (e: Throwable) {
@@ -257,9 +287,79 @@ internal class DefaultControlPoint(
         }
     }
 
+    override suspend fun invokeAction(
+        service: Service,
+        actionName: String,
+        arguments: Map<String, String>,
+    ): ActionResult {
+        if (closed.get()) {
+            throw IllegalStateException("ControlPoint is already closed")
+        }
+        val controlUrl = service.controlUrl.trim()
+        if (controlUrl.isEmpty()) {
+            throw IllegalArgumentException("Service controlUrl is blank")
+        }
+        val trimmedAction = actionName.trim()
+        if (trimmedAction.isEmpty()) {
+            throw IllegalArgumentException("Action name is blank")
+        }
+        val actionDef = service.findAction(trimmedAction)
+        val requestXml = SoapCodec.buildActionRequest(
+            serviceType = service.serviceType,
+            actionName = trimmedAction,
+            arguments = arguments,
+            actionDefinition = actionDef,
+        )
+        val (validatedEndpoint, _) = withContext(Dispatchers.IO) {
+            urlValidator.validateForInterfaces(
+                url = controlUrl,
+                candidates = genaEventManager.activeInterfacesSnapshot(),
+            )
+        }
+        val response = httpClient.requestValidated(
+            method = "POST",
+            endpoint = validatedEndpoint,
+            headers = HttpHeaders.of(
+                "CONTENT-TYPE" to SoapCodec.CONTENT_TYPE_XML_UTF8,
+                "SOAPACTION" to SoapCodec.buildSoapActionHeader(
+                    serviceType = service.serviceType,
+                    actionName = trimmedAction,
+                ),
+            ),
+            body = requestXml.toByteArray(StandardCharsets.UTF_8),
+            includeUserAgent = true,
+        )
+        if (response.statusCode in 200..299 || response.statusCode == 500) {
+            return SoapCodec.parseActionResponse(
+                statusCode = response.statusCode,
+                xml = response.bodyAsString(),
+                expectedActionName = trimmedAction,
+            )
+        }
+        throw IOException(
+            "SOAP action failed: HTTP ${response.statusCode} ${response.reasonPhrase}",
+        )
+    }
+
+    override suspend fun subscribe(
+        service: Service,
+        requestedTimeout: Duration,
+        autoRenew: Boolean,
+    ): EventSubscription {
+        if (closed.get()) {
+            throw IllegalStateException("ControlPoint is already closed")
+        }
+        return genaEventManager.subscribe(
+            service = service,
+            requestedTimeout = requestedTimeout,
+            autoRenew = autoRenew,
+        )
+    }
+
     override suspend fun stop() {
         withContext(NonCancellable) {
             lifecycleMutex.withLock {
+                genaEventManager.shutdownAndUnsubscribeAllBestEffort()
                 val jobToJoin = releaseResources(expectedJob = null)
                 jobToJoin?.cancelAndJoin()
             }
@@ -296,6 +396,7 @@ internal class DefaultControlPoint(
             }
             _isRunning.value = false
         }
+        genaEventManager.releaseSession(expectedJob = expectedJob)
         currentTransports.forEach { it.stop() }
         return currentJob
     }
@@ -602,6 +703,9 @@ internal class DefaultControlPoint(
 
     internal fun pendingMinValidSequenceCountForTest(): Int =
         synchronized(stateLock) { minValidSequenceByUdn.size }
+
+    internal fun activeSubscriptionCountForTest(): Int =
+        genaEventManager.activeSubscriptionCountForTest()
 
     private fun evictExpiredDevices(
         sessionJob: CompletableJob,

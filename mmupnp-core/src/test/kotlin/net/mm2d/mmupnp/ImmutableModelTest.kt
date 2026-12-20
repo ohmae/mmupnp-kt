@@ -18,6 +18,8 @@ package net.mm2d.mmupnp
 
 import com.google.common.truth.Truth.assertThat
 import net.mm2d.mmupnp.cp.ControlPointConfig
+import net.mm2d.mmupnp.cp.EventMessage
+import net.mm2d.mmupnp.host.ActionRequest
 import net.mm2d.mmupnp.host.DeviceDefinition
 import net.mm2d.mmupnp.host.DeviceHostConfig
 import net.mm2d.mmupnp.host.ServiceDefinition
@@ -145,6 +147,42 @@ class ImmutableModelTest {
         }
         assertThrows(UnsupportedOperationException::class.java) {
             (hostConfig.interfaces as MutableList<NetworkInterface>).clear()
+        }
+    }
+
+    @Test
+    fun `SOAPとGENAの不変モデル 渡された可変マップを後から変更しても値が変わらない`() {
+        val resultMap = mutableMapOf("Reply" to "Pong")
+        val success = ActionResult.Success(arguments = resultMap)
+        resultMap["Reply"] = "Mutated"
+        assertThat(success["Reply"]).isEqualTo("Pong")
+        assertThrows(UnsupportedOperationException::class.java) {
+            (success.arguments as MutableMap<String, String>).clear()
+        }
+
+        val eventMap = mutableMapOf("Status" to "Playing")
+        val event = EventMessage(
+            subscriptionId = "uuid:00000000-0000-0000-0000-000000000320",
+            sequenceNumber = 0L,
+            properties = eventMap,
+        )
+        eventMap["Status"] = "Stopped"
+        assertThat(event["Status"]).isEqualTo("Playing")
+        assertThrows(UnsupportedOperationException::class.java) {
+            (event.properties as MutableMap<String, String>).clear()
+        }
+
+        val reqMap = mutableMapOf("Message" to "Hello")
+        val req = ActionRequest(
+            serviceId = "urn:upnp-org:serviceId:Sample",
+            serviceType = "urn:schemas-upnp-org:service:Sample:1",
+            actionName = "Ping",
+            arguments = reqMap,
+        )
+        reqMap.clear()
+        assertThat(req["Message"]).isEqualTo("Hello")
+        assertThrows(UnsupportedOperationException::class.java) {
+            (req.arguments as MutableMap<String, String>).clear()
         }
     }
 }

@@ -37,13 +37,17 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,10 +58,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import kotlinx.coroutines.launch
+import net.mm2d.mmupnp.Action
+import net.mm2d.mmupnp.ActionResult
+import net.mm2d.mmupnp.ArgumentDirection
 import net.mm2d.mmupnp.Device
 import net.mm2d.mmupnp.Service
 import net.mm2d.mmupnp.cp.ControlPoint
 import net.mm2d.mmupnp.cp.ControlPointConfig
+import net.mm2d.mmupnp.cp.EventMessage
 import net.mm2d.mmupnp.cp.SearchTarget
 
 /**
@@ -176,6 +184,8 @@ private fun BrowserApp() {
                     )
                     VerticalDivider()
                     DeviceDetailPane(
+                        controlPoint = controlPoint,
+                        isRunning = isRunning,
                         device = selectedDevice,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
@@ -239,6 +249,8 @@ private fun DeviceListPane(
 
 @Composable
 private fun DeviceDetailPane(
+    controlPoint: ControlPoint,
+    isRunning: Boolean,
     device: Device?,
     modifier: Modifier = Modifier,
 ) {
@@ -247,7 +259,7 @@ private fun DeviceDetailPane(
             modifier = modifier.padding(16.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text(text = "Select a device to inspect DDD and SCPD")
+            Text(text = "Select a device to inspect DDD, SCPD, SOAP actions, and GENA events")
         }
         return
     }
@@ -272,15 +284,43 @@ private fun DeviceDetailPane(
             style = MaterialTheme.typography.titleMedium,
         )
         for (service in device.services) {
-            ServiceCard(service = service)
+            ServiceCard(
+                controlPoint = controlPoint,
+                isRunning = isRunning,
+                service = service,
+            )
         }
     }
 }
 
 @Composable
 private fun ServiceCard(
+    controlPoint: ControlPoint,
+    isRunning: Boolean,
     service: Service,
 ) {
+    var subscribed by remember(service.eventSubUrl) { mutableStateOf(false) }
+    var subscriptionError by remember(service.eventSubUrl) { mutableStateOf<String?>(null) }
+    val eventLogs = remember(service.eventSubUrl) { mutableStateListOf<EventMessage>() }
+
+    LaunchedEffect(controlPoint, service.eventSubUrl, subscribed, isRunning) {
+        if (!subscribed || !isRunning) {
+            return@LaunchedEffect
+        }
+        subscriptionError = null
+        try {
+            controlPoint.observeEvents(service).collect { message ->
+                eventLogs.add(0, message)
+                if (eventLogs.size > 10) {
+                    eventLogs.removeAt(eventLogs.lastIndex)
+                }
+            }
+        } catch (e: Exception) {
+            subscriptionError = e.message ?: e::class.simpleName
+            subscribed = false
+        }
+    }
+
     Surface(
         tonalElevation = 2.dp,
         shape = MaterialTheme.shapes.small,
@@ -288,7 +328,7 @@ private fun ServiceCard(
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
                 text = service.serviceId,
@@ -302,6 +342,51 @@ private fun ServiceCard(
                 text = "SCPD: ${service.scpdUrl}",
                 style = MaterialTheme.typography.labelSmall,
             )
+            Text(
+                text = "Control: ${service.controlUrl}",
+                style = MaterialTheme.typography.labelSmall,
+            )
+            if (service.eventSubUrl.isNotBlank()) {
+                Text(
+                    text = "EventSub: ${service.eventSubUrl}",
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+
+            if (service.eventSubUrl.isNotBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { subscribed = !subscribed },
+                        enabled = isRunning,
+                    ) {
+                        Text(text = if (subscribed) "Unsubscribe GENA" else "Subscribe GENA")
+                    }
+                    if (subscribed) {
+                        Text(
+                            text = "Observing events (${eventLogs.size} received)",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+                subscriptionError?.let { error ->
+                    Text(
+                        text = "GENA Error: $error",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                for (event in eventLogs) {
+                    val gapSuffix = if (event.hasGap) " [GAP]" else ""
+                    Text(
+                        text = "SEQ=${event.sequenceNumber}$gapSuffix: ${event.properties}",
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+            }
+
             val description = service.description
             if (description == null) {
                 Text(
@@ -311,15 +396,113 @@ private fun ServiceCard(
                 )
             } else {
                 Text(
-                    text = "Actions (${description.actions.size}): " +
-                        description.actions.joinToString { it.name }.ifEmpty { "-" },
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Text(
                     text = "StateVariables (${description.stateVariables.size}): " +
                         description.stateVariables
                             .joinToString { "${it.name}:${it.dataType}" }
                             .ifEmpty { "-" },
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (description.actions.isNotEmpty() && service.controlUrl.isNotBlank()) {
+                    HorizontalDivider()
+                    Text(
+                        text = "SOAP Actions (${description.actions.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    for (action in description.actions) {
+                        ActionInvocationRow(
+                            controlPoint = controlPoint,
+                            service = service,
+                            action = action,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActionInvocationRow(
+    controlPoint: ControlPoint,
+    service: Service,
+    action: Action,
+) {
+    val inArgs = remember(action) {
+        action.arguments.filter { it.direction == ArgumentDirection.IN }
+    }
+    val argValues = remember(service.controlUrl, action.name) {
+        mutableStateMapOf<String, String>()
+    }
+    var resultText by remember(service.controlUrl, action.name) { mutableStateOf<String?>(null) }
+    var isError by remember(service.controlUrl, action.name) { mutableStateOf(false) }
+    var invoking by remember(service.controlUrl, action.name) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    Surface(
+        tonalElevation = 4.dp,
+        shape = MaterialTheme.shapes.extraSmall,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = action.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.weight(1f),
+                )
+                Button(
+                    onClick = {
+                        scope.launch {
+                            invoking = true
+                            isError = false
+                            try {
+                                val args = inArgs.associate { it.name to argValues[it.name].orEmpty() }
+                                when (val result = controlPoint.invokeAction(service, action, args)) {
+                                    is ActionResult.Success -> {
+                                        resultText = "Success: ${result.arguments}"
+                                    }
+
+                                    is ActionResult.Fault -> {
+                                        isError = true
+                                        resultText = "Fault ${result.error.code}: ${result.error.description}"
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                isError = true
+                                resultText = "Error: ${e.message ?: e::class.simpleName}"
+                            } finally {
+                                invoking = false
+                            }
+                        }
+                    },
+                    enabled = !invoking,
+                ) {
+                    Text(text = if (invoking) "Invoking..." else "Invoke")
+                }
+            }
+            for (arg in inArgs) {
+                OutlinedTextField(
+                    value = argValues[arg.name].orEmpty(),
+                    onValueChange = { argValues[arg.name] = it },
+                    label = { Text(text = arg.name) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            resultText?.let { text ->
+                Text(
+                    text = text,
+                    color = if (isError) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
                     style = MaterialTheme.typography.bodySmall,
                 )
             }

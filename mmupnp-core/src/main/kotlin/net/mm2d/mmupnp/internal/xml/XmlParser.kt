@@ -34,7 +34,20 @@ internal data class XmlElement(
     val attributes: Map<String, String>,
     val children: List<XmlElement>,
     val text: String,
+    val namespaces: Map<String, String> = emptyMap(),
 ) {
+    /**
+     * この要素自身の開始タグで宣言された名前空間 URI（該当プレフィックスまたはデフォルト `xmlns`）を返す。
+     */
+    fun declaredNamespaceUri(): String? {
+        val colon = rawName.indexOf(':')
+        return if (colon > 0) {
+            namespaces[rawName.substring(0, colon)]
+        } else {
+            namespaces[""]
+        }
+    }
+
     /**
      * 指定したローカル名に一致する最初の子要素を返す（完全一致優先、なければ大文字小文字無視）。
      */
@@ -187,7 +200,9 @@ internal object XmlParser {
                 throw XmlParseException("Empty element name at position $pos")
             }
             val localName = extractLocalName(rawName)
-            val attributes = parseAttributes()
+            val parsedAttrs = parseAttributes()
+            val attributes = parsedAttrs.attributes
+            val namespaces = parsedAttrs.namespaces
             skipWhitespace()
             if (pos >= source.length) {
                 throw XmlParseException("Unexpected end of XML in start tag <$rawName>")
@@ -200,6 +215,7 @@ internal object XmlParser {
                     attributes = attributes,
                     children = emptyList(),
                     text = "",
+                    namespaces = namespaces,
                 )
             }
             if (source[pos] != '>') {
@@ -238,6 +254,7 @@ internal object XmlParser {
                             attributes = attributes,
                             children = children,
                             text = textBuilder.toString(),
+                            namespaces = namespaces,
                         )
                     }
 
@@ -271,8 +288,14 @@ internal object XmlParser {
             throw XmlParseException("Unterminated element <$rawName>")
         }
 
-        private fun parseAttributes(): Map<String, String> {
+        private data class ParsedAttributes(
+            val attributes: Map<String, String>,
+            val namespaces: Map<String, String>,
+        )
+
+        private fun parseAttributes(): ParsedAttributes {
             val attrs = linkedMapOf<String, String>()
+            val namespaces = linkedMapOf<String, String>()
             while (pos < source.length) {
                 skipWhitespace()
                 if (pos >= source.length || source[pos] == '>' || startsWith("/>")) {
@@ -314,9 +337,18 @@ internal object XmlParser {
                     }
                     source.substring(start, pos)
                 }
-                attrs[extractLocalName(attrRawName)] = decodeEntities(rawValue)
+                val decodedValue = decodeEntities(rawValue)
+                if (attrRawName == "xmlns") {
+                    namespaces[""] = decodedValue
+                } else if (attrRawName.startsWith("xmlns:")) {
+                    namespaces[attrRawName.substring(6)] = decodedValue
+                }
+                attrs[extractLocalName(attrRawName)] = decodedValue
             }
-            return attrs
+            return ParsedAttributes(
+                attributes = attrs,
+                namespaces = namespaces,
+            )
         }
 
         private fun readName(): String {

@@ -39,6 +39,10 @@ import kotlin.time.Duration.Companion.seconds
  * @property maxHeaderBytes HTTP リクエストヘッダの最大バイト数
  * @property maxBodyBytes HTTP リクエストボディの最大バイト数
  * @property maxConcurrentConnections インターフェースごとの HTTP サーバー最大同時接続数
+ * @property defaultSubscriptionTimeout GENA `SUBSCRIBE` で `TIMEOUT` 未指定または `infinite` 時の既定購読期間
+ * @property maxSubscriptionTimeout GENA `SUBSCRIBE` で許可する購読期間の最大値
+ * @property maxSubscriptionsPerService サービスごとの最大同時 GENA 購読数
+ * @property eventDeliveryTimeout GENA `NOTIFY` 配信 1 件の接続・読取全体期限
  * @property coroutineContext 内部処理のベースとなる [CoroutineContext]。
  * 外部の `Job` を含む場合、内部スコープはその子 `SupervisorJob` として起動される。
  */
@@ -53,6 +57,10 @@ public class DeviceHostConfig(
     public val maxHeaderBytes: Int = 16 * 1024,
     public val maxBodyBytes: Int = 1024 * 1024,
     public val maxConcurrentConnections: Int = 32,
+    public val defaultSubscriptionTimeout: Duration = 1800.seconds,
+    public val maxSubscriptionTimeout: Duration = 1800.seconds,
+    public val maxSubscriptionsPerService: Int = 64,
+    public val eventDeliveryTimeout: Duration = 10.seconds,
     public val coroutineContext: CoroutineContext = EmptyCoroutineContext,
 ) {
     public val interfaces: List<NetworkInterface> = interfaces.toImmutableList()
@@ -71,6 +79,10 @@ public class DeviceHostConfig(
         maxHeaderBytes: Int = this.maxHeaderBytes,
         maxBodyBytes: Int = this.maxBodyBytes,
         maxConcurrentConnections: Int = this.maxConcurrentConnections,
+        defaultSubscriptionTimeout: Duration = this.defaultSubscriptionTimeout,
+        maxSubscriptionTimeout: Duration = this.maxSubscriptionTimeout,
+        maxSubscriptionsPerService: Int = this.maxSubscriptionsPerService,
+        eventDeliveryTimeout: Duration = this.eventDeliveryTimeout,
         coroutineContext: CoroutineContext = this.coroutineContext,
     ): DeviceHostConfig =
         DeviceHostConfig(
@@ -84,6 +96,10 @@ public class DeviceHostConfig(
             maxHeaderBytes = maxHeaderBytes,
             maxBodyBytes = maxBodyBytes,
             maxConcurrentConnections = maxConcurrentConnections,
+            defaultSubscriptionTimeout = defaultSubscriptionTimeout,
+            maxSubscriptionTimeout = maxSubscriptionTimeout,
+            maxSubscriptionsPerService = maxSubscriptionsPerService,
+            eventDeliveryTimeout = eventDeliveryTimeout,
             coroutineContext = coroutineContext,
         )
 
@@ -102,6 +118,10 @@ public class DeviceHostConfig(
             maxHeaderBytes == other.maxHeaderBytes &&
             maxBodyBytes == other.maxBodyBytes &&
             maxConcurrentConnections == other.maxConcurrentConnections &&
+            defaultSubscriptionTimeout == other.defaultSubscriptionTimeout &&
+            maxSubscriptionTimeout == other.maxSubscriptionTimeout &&
+            maxSubscriptionsPerService == other.maxSubscriptionsPerService &&
+            eventDeliveryTimeout == other.eventDeliveryTimeout &&
             coroutineContext == other.coroutineContext
     }
 
@@ -116,6 +136,10 @@ public class DeviceHostConfig(
         result = 31 * result + maxHeaderBytes
         result = 31 * result + maxBodyBytes
         result = 31 * result + maxConcurrentConnections
+        result = 31 * result + defaultSubscriptionTimeout.hashCode()
+        result = 31 * result + maxSubscriptionTimeout.hashCode()
+        result = 31 * result + maxSubscriptionsPerService
+        result = 31 * result + eventDeliveryTimeout.hashCode()
         result = 31 * result + coroutineContext.hashCode()
         return result
     }

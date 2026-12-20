@@ -187,7 +187,7 @@ internal object HttpFraming {
     ): ByteArray {
         val transferEncodings = headers.getAll("Transfer-Encoding")
             .flatMap { it.split(',') }
-            .map { it.trim().lowercase() }
+            .map { it.trim().trim('"').lowercase() }
             .filter { it.isNotEmpty() }
         val contentLengths = headers.getAll("Content-Length")
             .flatMap { it.split(',') }

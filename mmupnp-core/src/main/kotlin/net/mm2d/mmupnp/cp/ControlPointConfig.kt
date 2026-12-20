@@ -36,7 +36,9 @@ import kotlin.time.Duration.Companion.seconds
  * @property maxRedirects HTTP リダイレクトの最大追従回数（`0` でリダイレクト無効）
  * @property maxHeaderBytes HTTP レスポンスヘッダの最大バイト数
  * @property maxBodyBytes HTTP レスポンスボディの最大バイト数
- * @property urlValidationPolicy `LOCATION`・`SCPDURL`・リダイレクト先の URL 検証ポリシー
+ * @property urlValidationPolicy `LOCATION`・`SCPDURL`・`controlURL`・`eventSubURL`・リダイレクト先の URL 検証ポリシー
+ * @property eventCallbackPort GENA `NOTIFY` 受信サーバーの待受ポート（`0` の場合は空きポートを自動選択）
+ * @property maxConcurrentEventConnections GENA `NOTIFY` 受信サーバーのインターフェースあたり最大同時接続数
  * @property userAgent HTTP / SSDP の `USER-AGENT` ヘッダ値
  * @property coroutineContext 内部処理のベースとなる [CoroutineContext]。
  * 外部の `Job` を含む場合、内部スコープはその子 `SupervisorJob` として起動される。
@@ -51,6 +53,8 @@ public class ControlPointConfig(
     public val maxHeaderBytes: Int = 16 * 1024,
     public val maxBodyBytes: Int = 1024 * 1024,
     public val urlValidationPolicy: UrlValidationPolicy = UrlValidationPolicy.LOCAL_NETWORK_ONLY,
+    public val eventCallbackPort: Int = 0,
+    public val maxConcurrentEventConnections: Int = 32,
     public val userAgent: String = DEFAULT_USER_AGENT,
     public val coroutineContext: CoroutineContext = EmptyCoroutineContext,
 ) {
@@ -69,6 +73,8 @@ public class ControlPointConfig(
         maxHeaderBytes: Int = this.maxHeaderBytes,
         maxBodyBytes: Int = this.maxBodyBytes,
         urlValidationPolicy: UrlValidationPolicy = this.urlValidationPolicy,
+        eventCallbackPort: Int = this.eventCallbackPort,
+        maxConcurrentEventConnections: Int = this.maxConcurrentEventConnections,
         userAgent: String = this.userAgent,
         coroutineContext: CoroutineContext = this.coroutineContext,
     ): ControlPointConfig =
@@ -82,6 +88,8 @@ public class ControlPointConfig(
             maxHeaderBytes = maxHeaderBytes,
             maxBodyBytes = maxBodyBytes,
             urlValidationPolicy = urlValidationPolicy,
+            eventCallbackPort = eventCallbackPort,
+            maxConcurrentEventConnections = maxConcurrentEventConnections,
             userAgent = userAgent,
             coroutineContext = coroutineContext,
         )
@@ -100,6 +108,8 @@ public class ControlPointConfig(
             maxHeaderBytes == other.maxHeaderBytes &&
             maxBodyBytes == other.maxBodyBytes &&
             urlValidationPolicy == other.urlValidationPolicy &&
+            eventCallbackPort == other.eventCallbackPort &&
+            maxConcurrentEventConnections == other.maxConcurrentEventConnections &&
             userAgent == other.userAgent &&
             coroutineContext == other.coroutineContext
     }
@@ -114,6 +124,8 @@ public class ControlPointConfig(
         result = 31 * result + maxHeaderBytes
         result = 31 * result + maxBodyBytes
         result = 31 * result + urlValidationPolicy.hashCode()
+        result = 31 * result + eventCallbackPort
+        result = 31 * result + maxConcurrentEventConnections
         result = 31 * result + userAgent.hashCode()
         result = 31 * result + coroutineContext.hashCode()
         return result

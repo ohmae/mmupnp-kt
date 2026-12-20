@@ -60,6 +60,14 @@ internal data class HttpRequest(
     val headers: HttpHeaders,
     val body: ByteArray = ByteArray(0),
 ) {
+    /**
+     * `Content-Type` の `charset` パラメータ（未指定・不正時は UTF-8）でボディを文字列へ復号する。
+     */
+    fun bodyAsString(): String {
+        val charset = HttpResponse.resolveCharset(headers["Content-Type"])
+        return String(body, charset)
+    }
+
     override fun equals(
         other: Any?,
     ): Boolean {
@@ -92,6 +100,7 @@ internal data class HttpResponse(
     val headers: HttpHeaders,
     val body: ByteArray = ByteArray(0),
     val finalUrl: String = "",
+    val onAfterClose: ((Boolean) -> Unit)? = null,
 ) {
     /**
      * `Content-Type` の `charset` パラメータ（未指定・不正時は UTF-8）でボディを文字列へ復号する。
@@ -125,7 +134,7 @@ internal data class HttpResponse(
     }
 
     companion object {
-        private fun resolveCharset(
+        internal fun resolveCharset(
             contentType: String?,
         ): Charset {
             if (contentType == null) {

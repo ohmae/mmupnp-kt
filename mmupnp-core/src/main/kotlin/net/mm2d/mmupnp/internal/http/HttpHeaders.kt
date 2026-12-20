@@ -53,7 +53,21 @@ internal class HttpHeaders private constructor(
         builder: StringBuilder,
     ) {
         for ((name, value) in entries) {
+            validateHeaderName(name)
+            validateHeaderValue(value)
             builder.append(name).append(": ").append(value).append("\r\n")
+        }
+    }
+
+    /**
+     * 送信前にすべてのヘッダ名・値に改行や不正制御文字が含まれていないことを検証する。
+     *
+     * @throws HttpProtocolException 不正な文字が含まれる場合
+     */
+    fun validateForWire() {
+        for ((name, value) in entries) {
+            validateHeaderName(name)
+            validateHeaderValue(value)
         }
     }
 
@@ -83,5 +97,54 @@ internal class HttpHeaders private constructor(
             entries: List<Pair<String, String>>,
         ): HttpHeaders =
             HttpHeaders(entries.toList())
+
+        /**
+         * HTTP ヘッダ名が RFC 9110 のトークン制約を満たすことを検証する。
+         */
+        fun validateHeaderName(
+            name: String,
+        ) {
+            if (name.isEmpty()) {
+                throw HttpProtocolException("HTTP header name must not be empty")
+            }
+            for (ch in name) {
+                val code = ch.code
+                if (code <= 0x20 || code >= 0x7F || ch == ':') {
+                    throw HttpProtocolException("Invalid character in HTTP header name: $name")
+                }
+            }
+        }
+
+        /**
+         * HTTP ヘッダ値に CR/LF や不正な制御文字が含まれないことを検証する。
+         */
+        fun validateHeaderValue(
+            value: String,
+        ) {
+            for (ch in value) {
+                val code = ch.code
+                if (ch == '\r' || ch == '\n' || (code < 0x20 && ch != '\t') || code == 0x7F) {
+                    throw HttpProtocolException("Invalid control character in HTTP header value")
+                }
+            }
+        }
+
+        /**
+         * HTTP リクエストラインのトークン（メソッド・ターゲット）に改行や不正制御文字が含まれないことを検証する。
+         */
+        fun validateStartLineToken(
+            token: String,
+            label: String,
+        ) {
+            if (token.isEmpty()) {
+                throw HttpProtocolException("HTTP $label must not be empty")
+            }
+            for (ch in token) {
+                val code = ch.code
+                if (code <= 0x20 || code >= 0x7F) {
+                    throw HttpProtocolException("Invalid character in HTTP $label")
+                }
+            }
+        }
     }
 }

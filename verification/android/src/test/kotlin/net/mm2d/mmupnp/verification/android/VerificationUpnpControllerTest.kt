@@ -26,10 +26,14 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import net.mm2d.mmupnp.ActionResult
 import net.mm2d.mmupnp.Device
+import net.mm2d.mmupnp.Service
 import net.mm2d.mmupnp.cp.ControlPoint
 import net.mm2d.mmupnp.cp.DiscoveryEvent
+import net.mm2d.mmupnp.cp.EventSubscription
 import net.mm2d.mmupnp.cp.SearchTarget
+import net.mm2d.mmupnp.host.ActionHandler
 import net.mm2d.mmupnp.host.DeviceHost
 import net.mm2d.mmupnp.host.HostedEndpoint
 import org.junit.Test
@@ -255,6 +259,20 @@ class VerificationUpnpControllerTest {
         ) {
         }
 
+        override suspend fun invokeAction(
+            service: Service,
+            actionName: String,
+            arguments: Map<String, String>,
+        ): ActionResult =
+            ActionResult.Success()
+
+        override suspend fun subscribe(
+            service: Service,
+            requestedTimeout: Duration,
+            autoRenew: Boolean,
+        ): EventSubscription =
+            throw UnsupportedOperationException()
+
         override suspend fun stop() {
             _isRunning.value = false
         }
@@ -275,12 +293,31 @@ class VerificationUpnpControllerTest {
     ) : DeviceHost {
         private val _endpoints: MutableStateFlow<List<HostedEndpoint>> = MutableStateFlow(emptyList())
         private val _isRunning: MutableStateFlow<Boolean> = MutableStateFlow(false)
+        private val _subscriptionCount: MutableStateFlow<Int> = MutableStateFlow(0)
 
         var closed: Boolean = false
             private set
 
         override val endpoints: StateFlow<List<HostedEndpoint>> = _endpoints
         override val isRunning: StateFlow<Boolean> = _isRunning
+        override val subscriptionCount: StateFlow<Int> = _subscriptionCount
+
+        override fun setActionHandler(
+            serviceId: String,
+            handler: ActionHandler?,
+        ) {
+        }
+
+        override fun updateStateVariables(
+            serviceId: String,
+            values: Map<String, String>,
+        ) {
+        }
+
+        override fun stateVariables(
+            serviceId: String,
+        ): Map<String, String> =
+            emptyMap()
 
         override suspend fun start() {
             startError?.let { throw it }

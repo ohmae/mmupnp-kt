@@ -17,6 +17,7 @@
 package net.mm2d.mmupnp.host
 
 import kotlinx.coroutines.flow.StateFlow
+import net.mm2d.mmupnp.internal.net.HostResolver
 import net.mm2d.mmupnp.internal.ssdp.SsdpMessage
 import java.io.IOException
 
@@ -54,6 +55,52 @@ public interface DeviceHost : AutoCloseable {
      * 各エンドポイントのアドレスは、SSDP 広告先および HTTP サーバーの実バインド先と一致する。
      */
     public val endpoints: StateFlow<List<HostedEndpoint>>
+
+    /**
+     * 現在有効な GENA イベント購読の総数。停止中は `0` となる。
+     */
+    public val subscriptionCount: StateFlow<Int>
+
+    /**
+     * 指定したサービスの SOAP アクション要求を処理するハンドラを設定する。
+     *
+     * [handler] に `null` を渡すと登録を解除する。[start] 前・稼働中のいずれでも呼び出せる。
+     *
+     * @param serviceId 対象サービスの `serviceId`
+     * @param handler 設定するハンドラ（解除時は `null`）
+     * @throws IllegalArgumentException デバイス定義に存在しない [serviceId] を指定した場合
+     */
+    public fun setActionHandler(
+        serviceId: String,
+        handler: ActionHandler?,
+    )
+
+    /**
+     * 指定したサービスの状態変数の現在値を更新し、稼働中であればイベント対象の変数を
+     * 全購読者へ GENA `NOTIFY` として非同期に配信する。
+     *
+     * [start] 前に呼び出した場合は初期状態値として保持され、新規購読時の初期イベント（`SEQ: 0`）に
+     * 反映される。稼働中の配信は購読者ごとに順序保証されたキューで非同期実行されるため、
+     * アクションハンドラ内から呼び出しても応答をブロックしない。
+     *
+     * @param serviceId 対象サービスの `serviceId`
+     * @param values 更新する状態変数名と値のマップ
+     * @throws IllegalArgumentException デバイス定義に存在しない [serviceId] を指定した場合
+     */
+    public fun updateStateVariables(
+        serviceId: String,
+        values: Map<String, String>,
+    )
+
+    /**
+     * 指定したサービスの現在の状態変数マップのスナップショット（変更不可）を返す。
+     *
+     * @param serviceId 対象サービスの `serviceId`
+     * @throws IllegalArgumentException デバイス定義に存在しない [serviceId] を指定した場合
+     */
+    public fun stateVariables(
+        serviceId: String,
+    ): Map<String, String>
 
     /**
      * 対象 IPv4 インターフェースで HTTP サーバーおよび SSDP 広告・検索応答を開始する。
@@ -115,4 +162,5 @@ public fun DeviceHost(
         device = device,
         config = config,
         multicastPort = SsdpMessage.MULTICAST_PORT,
+        hostResolver = HostResolver.SYSTEM,
     )
