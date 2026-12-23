@@ -186,7 +186,7 @@ internal class GenaEventManager(
         }
         val effectiveTimeout = requestedTimeout.coerceAtLeast(1.seconds)
 
-        val (sessionJob, cpScope, interfaces) = synchronized(lock) {
+        val [sessionJob, cpScope, interfaces] = synchronized(lock) {
             val job = activeSessionJob
             val scope = activeScope
             if (job == null || scope == null || !job.isActive) {
@@ -195,7 +195,7 @@ internal class GenaEventManager(
             Triple(job, scope, activeInterfaces)
         }
 
-        val (validatedEndpoint, matchedInterface) = withContext(Dispatchers.IO) {
+        val [validatedEndpoint, matchedInterface] = withContext(Dispatchers.IO) {
             urlValidator.validateForInterfaces(
                 url = eventSubUrl,
                 candidates = interfaces,

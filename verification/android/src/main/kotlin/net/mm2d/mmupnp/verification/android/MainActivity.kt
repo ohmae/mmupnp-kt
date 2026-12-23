@@ -16,6 +16,7 @@
 
 package net.mm2d.mmupnp.verification.android
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.pm.PackageManager
 import android.net.wifi.WifiManager
@@ -55,6 +56,7 @@ class MainActivity : Activity() {
     private lateinit var statusText: TextView
     private lateinit var devicesText: TextView
 
+    @SuppressLint("SetTextI18n")
     override fun onCreate(
         savedInstanceState: Bundle?,
     ) {

@@ -310,7 +310,7 @@ internal class DefaultControlPoint(
             arguments = arguments,
             actionDefinition = actionDef,
         )
-        val (validatedEndpoint, _) = withContext(Dispatchers.IO) {
+        val [validatedEndpoint, _] = withContext(Dispatchers.IO) {
             urlValidator.validateForInterfaces(
                 url = controlUrl,
                 candidates = genaEventManager.activeInterfacesSnapshot(),
@@ -459,7 +459,7 @@ internal class DefaultControlPoint(
             if (activeSessionJob !== sessionJob) {
                 return
             }
-            val existingEntry = trackedDevices.entries.firstOrNull { (_, tracked) ->
+            val existingEntry = trackedDevices.entries.firstOrNull { [_, tracked] ->
                 tracked.location == location
             }
             if (existingEntry != null &&

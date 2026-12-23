@@ -222,7 +222,7 @@ internal class DefaultDeviceHost(
         synchronized(stateLock) {
             val stateMap = stateValuesByServiceId.getValue(serviceId)
             val changedEvented = linkedMapOf<String, String>()
-            for ((name, value) in values) {
+            for ([name, value] in values) {
                 if (name in stateMap) {
                     stateMap[name] = value
                 }

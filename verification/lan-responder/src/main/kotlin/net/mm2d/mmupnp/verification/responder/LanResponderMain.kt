@@ -100,7 +100,7 @@ fun main(
             val anyIpv4 = InetAddress.getByAddress(byteArrayOf(0, 0, 0, 0))
             var startedCount = 0
 
-            for ((nic, ipv4) in interfaces) {
+            for ([nic, ipv4] in interfaces) {
                 val serverSocket = try {
                     ServerSocket(0, 16, ipv4)
                 } catch (_: Exception) {
@@ -360,7 +360,7 @@ internal fun serveHttp(
                     if (headerLine.isEmpty()) break
                 }
                 val path = requestLine.split(' ').getOrNull(1)?.substringBefore('?') ?: "/"
-                val (status, contentType, body) = when (path) {
+                val [status, contentType, body] = when (path) {
                     "/description.xml" -> {
                         onBeforeReadReplyCount()
                         val replied = replyCounter.currentCount()

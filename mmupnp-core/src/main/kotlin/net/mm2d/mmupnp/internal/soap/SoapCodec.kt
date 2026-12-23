@@ -44,7 +44,7 @@ internal data class ParsedSoapRequest(
      */
     val arguments: Map<String, String>
         get() = linkedMapOf<String, String>().also { map ->
-            for ((name, value) in rawArguments) {
+            for ([name, value] in rawArguments) {
                 map[name] = value
             }
         }
@@ -148,7 +148,7 @@ internal object SoapCodec {
                         attributes = mapOf("xmlns:u" to serviceType),
                         indent = 2,
                     ) {
-                        for ((name, value) in orderedArgs) {
+                        for ([name, value] in orderedArgs) {
                             textElement(
                                 name = name,
                                 value = value,
@@ -201,7 +201,7 @@ internal object SoapCodec {
                         attributes = mapOf("xmlns:u" to serviceType),
                         indent = 2,
                     ) {
-                        for ((name, value) in orderedArgs) {
+                        for ([name, value] in orderedArgs) {
                             textElement(
                                 name = name,
                                 value = value,
@@ -339,7 +339,7 @@ internal object SoapCodec {
 
         val matchedNames = mutableListOf<String>()
         val validated = linkedMapOf<String, String>()
-        for ((name, value) in rawArguments) {
+        for ([name, value] in rawArguments) {
             if (name !in expectedSet) {
                 // UDA 1.1 §3.2.1 / §2.7: 未知要素は無視する
                 continue
@@ -444,7 +444,7 @@ internal object SoapCodec {
                 }
             }
         }
-        for ((name, value) in arguments) {
+        for ([name, value] in arguments) {
             if (name !in included) {
                 ordered.add(name to value)
             }
@@ -467,7 +467,7 @@ internal object SoapCodec {
             ordered.add(arg.name to (arguments[arg.name] ?: ""))
             included.add(arg.name)
         }
-        for ((name, value) in arguments) {
+        for ([name, value] in arguments) {
             if (name !in included) {
                 ordered.add(name to value)
             }

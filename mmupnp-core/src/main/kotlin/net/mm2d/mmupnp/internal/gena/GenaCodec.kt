@@ -163,7 +163,7 @@ internal object GenaCodec {
             attributes = mapOf("xmlns:e" to EVENT_NAMESPACE),
             indent = 0,
         ) {
-            for ((name, value) in properties) {
+            for ([name, value] in properties) {
                 element(name = "e:property", indent = 1) {
                     textElement(
                         name = name,

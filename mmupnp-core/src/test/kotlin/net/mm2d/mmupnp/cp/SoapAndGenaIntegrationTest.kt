@@ -1474,24 +1474,24 @@ class SoapAndGenaIntegrationTest {
                 }
 
                 // 必須引数欠落 -> 402
-                val (missingStatus, missingRes) = postRaw("<First>A</First>")
+                val [missingStatus, missingRes] = postRaw("<First>A</First>")
                 assertThat(missingStatus).isEqualTo(500)
                 assertThat(missingRes).isEqualTo(ActionResult.Fault(UpnpError.INVALID_ARGS))
 
                 // 重複引数 -> 402
-                val (dupStatus, dupRes) = postRaw("<First>A</First><First>B</First><Second>C</Second>")
+                val [dupStatus, dupRes] = postRaw("<First>A</First><First>B</First><Second>C</Second>")
                 assertThat(dupStatus).isEqualTo(500)
                 assertThat(dupRes).isEqualTo(ActionResult.Fault(UpnpError.INVALID_ARGS))
 
                 // 順序不正 -> 402
-                val (orderStatus, orderRes) = postRaw("<Second>B</Second><First>A</First>")
+                val [orderStatus, orderRes] = postRaw("<Second>B</Second><First>A</First>")
                 assertThat(orderStatus).isEqualTo(500)
                 assertThat(orderRes).isEqualTo(ActionResult.Fault(UpnpError.INVALID_ARGS))
 
                 assertThat(handlerCalls.get()).isEqualTo(0)
 
                 // 未知の拡張要素が混ざっていても定義済み IN 引数が正順で揃っていれば成功
-                val (okStatus, okRes) = postRaw(
+                val [okStatus, okRes] = postRaw(
                     "<VendorExtra>x</VendorExtra><First>A</First><Second>B</Second>",
                 )
                 assertThat(okStatus).isEqualTo(200)

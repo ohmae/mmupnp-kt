@@ -52,7 +52,7 @@ internal class HttpHeaders private constructor(
     fun appendTo(
         builder: StringBuilder,
     ) {
-        for ((name, value) in entries) {
+        for ([name, value] in entries) {
             validateHeaderName(name)
             validateHeaderValue(value)
             builder.append(name).append(": ").append(value).append("\r\n")
@@ -65,7 +65,7 @@ internal class HttpHeaders private constructor(
      * @throws HttpProtocolException 不正な文字が含まれる場合
      */
     fun validateForWire() {
-        for ((name, value) in entries) {
+        for ([name, value] in entries) {
             validateHeaderName(name)
             validateHeaderValue(value)
         }
@@ -109,7 +109,7 @@ internal class HttpHeaders private constructor(
             }
             for (ch in name) {
                 val code = ch.code
-                if (code <= 0x20 || code >= 0x7F || ch == ':') {
+                if (code !in 0x21..<0x7F || ch == ':') {
                     throw HttpProtocolException("Invalid character in HTTP header name: $name")
                 }
             }
@@ -141,7 +141,7 @@ internal class HttpHeaders private constructor(
             }
             for (ch in token) {
                 val code = ch.code
-                if (code <= 0x20 || code >= 0x7F) {
+                if (code !in 0x21..<0x7F) {
                     throw HttpProtocolException("Invalid character in HTTP $label")
                 }
             }

@@ -203,7 +203,7 @@ internal class HttpClient(
             if (includeUserAgent && !extraHeaders.contains("USER-AGENT") && userAgent.isNotEmpty()) {
                 add("USER-AGENT" to userAgent)
             }
-            for ((name, value) in extraHeaders.entries) {
+            for ([name, value] in extraHeaders.entries) {
                 if (!name.equals("HOST", ignoreCase = true) &&
                     !name.equals("CONNECTION", ignoreCase = true) &&
                     !name.equals("CONTENT-LENGTH", ignoreCase = true) &&
