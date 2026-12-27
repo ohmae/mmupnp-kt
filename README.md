@@ -1,3 +1,5 @@
+<img src="artwork/icon.svg" alt="mmupnp-kt" width="128" height="128" />
+
 # mmupnp-kt
 
 Kotlinで実装された JVM / Android 向けUPnPライブラリです。
