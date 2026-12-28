@@ -131,6 +131,34 @@ public interface ControlPoint : AutoCloseable {
     }
 
     /**
+     * 指定した `LOCATION` URL からデバイス記述（DDD）を直接取得し、[Device] モデルを返す。
+     *
+     * SSDP 探索を経由せずにキャッシュ済み `LOCATION` の生存確認や最新記述の再取得を行う用途で
+     * 利用できる。取得したデバイスは [devices] や [events] には登録・通知されない。
+     *
+     * 接続先 URL およびリダイレクト先には [ControlPointConfig.urlValidationPolicy] に基づく
+     * 検証が適用される。タイムアウトは [ControlPointConfig] の HTTP タイムアウト設定に従い、
+     * 短時間で打ち切りたい場合は呼び出し側で `withTimeout` 等のコルーチンキャンセルを使用する。
+     *
+     * [fetchServiceDescriptions] が `true` の場合は、ルートデバイスおよび埋め込みデバイスが持つ
+     * 各サービスの SCPD も取得して [Service.description] を構築する。個別サービスの SCPD 取得・
+     * URL 検証拒否・パースに失敗した場合でもメソッド全体は失敗させず、該当サービスの
+     * [Service.description] を `null` として返す。
+     *
+     * @param location デバイス記述（DDD）の URL
+     * @param fetchServiceDescriptions 各サービスの SCPD も併せて取得するか（既定 `false`）
+     * @return 取得・パースされた [Device] モデル
+     * @throws IllegalArgumentException [location] が空の場合
+     * @throws IllegalStateException [close] 済みのインスタンスに対して呼び出した場合
+     * @throws IOException URL 検証拒否、通信エラー、タイムアウト、2xx 以外の HTTP 応答、
+     * または DDD XML のパース失敗時
+     */
+    public suspend fun fetchDevice(
+        location: String,
+        fetchServiceDescriptions: Boolean = false,
+    ): Device
+
+    /**
      * 指定したサービスの SOAP アクションを呼び出し、実行結果を返す。
      *
      * [service] の `controlUrl` に対して [ControlPointConfig.urlValidationPolicy] に基づく

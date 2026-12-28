@@ -259,6 +259,12 @@ class VerificationUpnpControllerTest {
         ) {
         }
 
+        override suspend fun fetchDevice(
+            location: String,
+            fetchServiceDescriptions: Boolean,
+        ): Device =
+            throw UnsupportedOperationException()
+
         override suspend fun invokeAction(
             service: Service,
             actionName: String,

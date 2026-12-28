@@ -63,6 +63,28 @@ internal class HttpClient(
         )
 
     /**
+     * 稼働中インターフェース候補を用いて URL を検証しながら HTTP GET リクエストを送信する。
+     */
+    suspend fun getForInterfaces(
+        url: String,
+        candidates: List<NetworkInterfaceInfo>,
+    ): HttpResponse =
+        requestWithValidator(
+            method = "GET",
+            url = url,
+            headers = HttpHeaders.EMPTY,
+            body = ByteArray(0),
+            followRedirects = true,
+            includeUserAgent = true,
+            validateUrl = { targetUrl ->
+                urlValidator.validateForInterfaces(
+                    url = targetUrl,
+                    candidates = candidates,
+                ).first
+            },
+        )
+
+    /**
      * 指定した URL に対して任意の HTTP メソッド・ヘッダ・ボディでリクエストを送信する。
      */
     suspend fun request(
@@ -74,16 +96,37 @@ internal class HttpClient(
         sourceInterface: NetworkInterfaceInfo? = null,
         includeUserAgent: Boolean = true,
     ): HttpResponse =
+        requestWithValidator(
+            method = method,
+            url = url,
+            headers = headers,
+            body = body,
+            followRedirects = followRedirects,
+            includeUserAgent = includeUserAgent,
+            validateUrl = { targetUrl ->
+                urlValidator.validate(
+                    url = targetUrl,
+                    sourceInterface = sourceInterface,
+                )
+            },
+        )
+
+    private suspend fun requestWithValidator(
+        method: String,
+        url: String,
+        headers: HttpHeaders,
+        body: ByteArray,
+        followRedirects: Boolean,
+        includeUserAgent: Boolean,
+        validateUrl: (String) -> ValidatedEndpoint,
+    ): HttpResponse =
         withContext(ioDispatcher) {
             val startedAt = TimeSource.Monotonic.markNow()
             var currentUrl = url
             var redirectCount = 0
 
             while (true) {
-                val endpoint = urlValidator.validate(
-                    url = currentUrl,
-                    sourceInterface = sourceInterface,
-                )
+                val endpoint = validateUrl(currentUrl)
                 val response = executeSingleHop(
                     method = method,
                     endpoint = endpoint,

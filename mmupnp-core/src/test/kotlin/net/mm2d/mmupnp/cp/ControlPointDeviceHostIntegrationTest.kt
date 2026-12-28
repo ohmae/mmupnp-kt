@@ -442,6 +442,12 @@ class ControlPointDeviceHostIntegrationTest {
             ) {
             }
 
+            override suspend fun fetchDevice(
+                location: String,
+                fetchServiceDescriptions: Boolean,
+            ): Device =
+                sampleDevice
+
             override suspend fun invokeAction(
                 service: Service,
                 actionName: String,

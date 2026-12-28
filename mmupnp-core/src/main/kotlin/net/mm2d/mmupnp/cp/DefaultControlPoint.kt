@@ -43,6 +43,7 @@ import net.mm2d.mmupnp.Device
 import net.mm2d.mmupnp.Service
 import net.mm2d.mmupnp.internal.http.HttpClient
 import net.mm2d.mmupnp.internal.http.HttpHeaders
+import net.mm2d.mmupnp.internal.http.HttpResponse
 import net.mm2d.mmupnp.internal.net.HostResolver
 import net.mm2d.mmupnp.internal.net.NetworkInterfaceInfo
 import net.mm2d.mmupnp.internal.net.NetworkInterfaces
@@ -287,6 +288,30 @@ internal class DefaultControlPoint(
         }
     }
 
+    override suspend fun fetchDevice(
+        location: String,
+        fetchServiceDescriptions: Boolean,
+    ): Device {
+        if (closed.get()) {
+            throw IllegalStateException("ControlPoint is already closed")
+        }
+        val trimmedLocation = location.trim()
+        if (trimmedLocation.isEmpty()) {
+            throw IllegalArgumentException("Device location is blank")
+        }
+        val candidates = genaEventManager.activeInterfacesSnapshot()
+        return fetchDeviceInternal(
+            location = trimmedLocation,
+            fetchServiceDescriptions = fetchServiceDescriptions,
+            getResponse = { url ->
+                httpClient.getForInterfaces(
+                    url = url,
+                    candidates = candidates,
+                )
+            },
+        )
+    }
+
     override suspend fun invokeAction(
         service: Service,
         actionName: String,
@@ -525,38 +550,53 @@ internal class DefaultControlPoint(
     private suspend fun fetchCompleteDevice(
         location: String,
         interfaceInfo: NetworkInterfaceInfo,
-    ): Device {
-        val dddResponse = httpClient.get(
-            url = location,
-            sourceInterface = interfaceInfo,
+    ): Device =
+        fetchDeviceInternal(
+            location = location,
+            fetchServiceDescriptions = true,
+            getResponse = { url ->
+                httpClient.get(
+                    url = url,
+                    sourceInterface = interfaceInfo,
+                )
+            },
         )
+
+    private suspend fun fetchDeviceInternal(
+        location: String,
+        fetchServiceDescriptions: Boolean,
+        getResponse: suspend (String) -> HttpResponse,
+    ): Device {
+        val dddResponse = getResponse(location)
         if (dddResponse.statusCode !in 200..299) {
-            throw IllegalStateException("Unexpected HTTP status for DDD: ${dddResponse.statusCode}")
+            throw IOException(
+                "Unexpected HTTP status for DDD: ${dddResponse.statusCode} ${dddResponse.reasonPhrase}",
+            )
         }
         val parsed = DescriptionParser.parseDeviceDescription(
             xml = dddResponse.bodyAsString(),
             location = location,
             effectiveUrl = dddResponse.finalUrl.ifBlank { location },
         )
+        if (!fetchServiceDescriptions) {
+            return parsed
+        }
         return populateServicesRecursively(
             device = parsed,
-            interfaceInfo = interfaceInfo,
+            getResponse = getResponse,
         )
     }
 
     private suspend fun populateServicesRecursively(
         device: Device,
-        interfaceInfo: NetworkInterfaceInfo,
+        getResponse: suspend (String) -> HttpResponse,
     ): Device {
         val populatedServices = device.services.map { service ->
             if (service.scpdUrl.isBlank()) {
                 service
             } else {
                 val scpdDescription = try {
-                    val response = httpClient.get(
-                        url = service.scpdUrl,
-                        sourceInterface = interfaceInfo,
-                    )
+                    val response = getResponse(service.scpdUrl)
                     if (response.statusCode in 200..299) {
                         DescriptionParser.parseServiceDescription(response.bodyAsString())
                     } else {
@@ -577,7 +617,7 @@ internal class DefaultControlPoint(
         val populatedEmbedded = device.embeddedDevices.map { embedded ->
             populateServicesRecursively(
                 device = embedded,
-                interfaceInfo = interfaceInfo,
+                getResponse = getResponse,
             )
         }
         return device.copy(
