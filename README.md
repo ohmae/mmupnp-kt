@@ -2,7 +2,52 @@
 
 # mmupnp-kt
 
-Kotlinで実装された JVM / Android 向けUPnPライブラリです。
+Kotlin Coroutines / `Flow` を前提にゼロベースで設計した JVM / Android 向け UPnP ライブラリです。
+ControlPoint（探索・記述取得・SOAP 制御・GENA 購読）と
+DeviceHost（広告・記述配信・SOAP 応答・GENA 通知）の双方を `:mmupnp-core` で提供します。
+
+## 特長
+
+- **Coroutines / `Flow` ネイティブ**: `suspend` 関数と `StateFlow` / `SharedFlow` / `Flow` による構造化並行性設計
+- **不変データモデル**: `Device` / `Service` / `Action` / `StateVariable` は通信状態を持たず、
+  UI 状態管理へそのまま安全に利用可能
+- **最小限の依存関係**: `:mmupnp-core` のランタイム依存は `kotlin-stdlib` と `kotlinx-coroutines-core` のみ
+- **実機互換性と安全境界**: 仕様準拠の出力と実機仕様違反への寛容な入力、URL 検証（SSRF / DNS リバインディング対策）を両立
+
+## 動作環境
+
+- **JVM**: Java 11 以上
+- **Android**: Android 12（API 31）以上
+
+## モジュール構成
+
+| モジュール | 役割 |
+| --- | --- |
+| `:mmupnp-core` | UDA コアライブラリ（`net.mm2d.mmupnp:mmupnp-core`） |
+| `:sample-browser` | `ControlPoint` を用いた UPnP ブラウザ参考実装（Compose Desktop） |
+| `:sample-device` | `DeviceHost` を用いた UPnP デバイス参考実装（Compose Desktop） |
+| `:verification:android` | Android 12 / 17 ランタイム・権限検証用最小アプリおよび計装テスト |
+| `:verification:lan-responder` | 外部 LAN 疎通・権限検証用の応答相手ハーネス |
+
+## ドキュメント
+
+- [利用ガイド](docs/guide/usage.md)
+- [旧版（ohmae/mmupnp）からの移行ガイド](docs/guide/migration-from-mmupnp.md)
+- [対応範囲](docs/support.md)
+- [設計・開発方針](docs/guide/design-policy.md)
+- [IPv6 デュアルスタック対応検討](docs/design/ipv6-consideration.md)
+- [別モジュールでの UPnP AV 検討](docs/design/upnp-av-consideration.md)
+- [UPnP・DLNA・ARIB の仕様索引](docs/spec/README.md)
+
+### API リファレンス（Dokka）
+
+API リファレンス HTML は Git 管理対象外のため、ローカルで以下を実行して生成してください。
+
+```sh
+./gradlew dokkaGeneratePublicationHtml
+```
+
+生成先: `docs/dokka/html/index.html`
 
 ## 開発方針
 

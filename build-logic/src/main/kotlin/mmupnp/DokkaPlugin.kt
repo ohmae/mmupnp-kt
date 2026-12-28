@@ -34,6 +34,10 @@ class DokkaPlugin : Plugin<Project> {
             extensions.configure<DokkaExtension> {
                 dokkaSourceSets.configureEach {
                     jdkVersion.set(Projects.Jvm.RELEASE)
+                    val moduleDoc = file("Module.md")
+                    if (moduleDoc.exists()) {
+                        includes.from(moduleDoc)
+                    }
                     sourceLink {
                         localDirectory.set(file("src/main/kotlin"))
                         remoteUrl.set(URI("${Projects.Pom.URL}/tree/main/${project.name}/src/main/kotlin"))
