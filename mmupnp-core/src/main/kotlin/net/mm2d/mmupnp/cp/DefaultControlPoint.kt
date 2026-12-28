@@ -573,11 +573,13 @@ internal class DefaultControlPoint(
                 "Unexpected HTTP status for DDD: ${dddResponse.statusCode} ${dddResponse.reasonPhrase}",
             )
         }
-        val parsed = DescriptionParser.parseDeviceDescription(
-            xml = dddResponse.bodyAsString(),
-            location = location,
-            effectiveUrl = dddResponse.finalUrl.ifBlank { location },
-        )
+        val parsed = withContext(Dispatchers.Default) {
+            DescriptionParser.parseDeviceDescription(
+                xml = dddResponse.bodyAsString(),
+                location = location,
+                effectiveUrl = dddResponse.finalUrl.ifBlank { location },
+            )
+        }
         if (!fetchServiceDescriptions) {
             return parsed
         }
@@ -598,7 +600,9 @@ internal class DefaultControlPoint(
                 val scpdDescription = try {
                     val response = getResponse(service.scpdUrl)
                     if (response.statusCode in 200..299) {
-                        DescriptionParser.parseServiceDescription(response.bodyAsString())
+                        withContext(Dispatchers.Default) {
+                            DescriptionParser.parseServiceDescription(response.bodyAsString())
+                        }
                     } else {
                         null
                     }

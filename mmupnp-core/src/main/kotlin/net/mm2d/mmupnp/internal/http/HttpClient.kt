@@ -144,7 +144,11 @@ internal class HttpClient(
                     throw HttpProtocolException("Redirect limit exceeded: $maxRedirects")
                 }
                 redirectCount++
-                currentUrl = endpoint.uri.resolve(location).toString()
+                currentUrl = try {
+                    endpoint.uri.resolve(location.trim()).toString()
+                } catch (e: IllegalArgumentException) {
+                    throw HttpProtocolException("Invalid redirect Location: $location", e)
+                }
             }
             @Suppress("UNREACHABLE_CODE")
             error("Unreachable")

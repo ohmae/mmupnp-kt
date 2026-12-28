@@ -28,13 +28,16 @@ import net.mm2d.mmupnp.internal.http.HttpRequest
 import net.mm2d.mmupnp.internal.http.HttpResponse
 import net.mm2d.mmupnp.internal.http.HttpServer
 import net.mm2d.mmupnp.internal.http.HttpVersion
+import net.mm2d.mmupnp.internal.net.HostResolver
 import org.junit.Test
 import java.io.IOException
 import java.net.InetAddress
+import java.net.NetworkInterface
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 
 @Suppress("NonAsciiCharacters")
 class ControlPointFetchDeviceTest {
@@ -242,6 +245,75 @@ class ControlPointFetchDeviceTest {
         }
 
     @Test
+    fun `fetchDevice 不正なリダイレクト先Locationを受信した場合にIOExceptionを送出する`() =
+        runBlocking {
+            val server = createTestServer { request ->
+                when (request.target) {
+                    "/bad-redirect.xml" -> HttpResponse(
+                        version = HttpVersion.HTTP_1_1,
+                        statusCode = 302,
+                        reasonPhrase = "Found",
+                        headers = HttpHeaders.of("LOCATION" to "http://[invalid"),
+                    )
+
+                    else -> notFoundResponse()
+                }
+            }
+            server.start(this)
+            val cp = ControlPoint(ControlPointConfig(allowLoopback = true))
+            try {
+                val result = runCatching {
+                    cp.fetchDevice("http://127.0.0.1:${server.localPort}/bad-redirect.xml")
+                }
+                assertThat(result.exceptionOrNull()).isInstanceOf(IOException::class.java)
+            } finally {
+                cp.close()
+                server.stop()
+            }
+        }
+
+    @Test
+    fun `fetchDevice 稼働中のインターフェース候補を使用してDDDとSCPDを取得できる`() =
+        runBlocking {
+            val loopback = NetworkInterface.getByInetAddress(InetAddress.getLoopbackAddress())
+            val server = createTestServer { request ->
+                when (request.target) {
+                    "/device.xml" -> xmlResponse(SAMPLE_DDD_XML)
+                    "/scpd/content.xml" -> xmlResponse(SAMPLE_SCPD_XML)
+                    else -> notFoundResponse()
+                }
+            }
+            server.start(this)
+            val cp = DefaultControlPoint(
+                config = ControlPointConfig(
+                    interfaces = listOf(loopback),
+                    allowLoopback = true,
+                ),
+                multicastPort = 19198,
+                hostResolver = HostResolver.SYSTEM,
+            )
+            try {
+                cp.start()
+                assertThat(cp.isRunning.value).isTrue()
+
+                val device = cp.fetchDevice(
+                    location = "http://127.0.0.1:${server.localPort}/device.xml",
+                    fetchServiceDescriptions = true,
+                )
+
+                assertThat(device.udn).isEqualTo(ROOT_UDN)
+                val service = device.findServiceById("urn:upnp-org:serviceId:ContentDirectory")
+                assertThat(service?.description).isNotNull()
+                assertThat(service?.findAction("Browse")).isNotNull()
+                assertThat(cp.devices.value).isEmpty()
+            } finally {
+                cp.stop()
+                cp.close()
+                server.stop()
+            }
+        }
+
+    @Test
     fun `fetchDevice 応答遅延時にwithTimeoutでコルーチンキャンセルし速やかに中断できる`() =
         runBlocking {
             val server = createTestServer {
@@ -256,12 +328,15 @@ class ControlPointFetchDeviceTest {
                 ),
             )
             try {
+                val startedAt = TimeSource.Monotonic.markNow()
                 val result = runCatching {
                     withTimeout(300.milliseconds) {
                         cp.fetchDevice("http://127.0.0.1:${server.localPort}/slow.xml")
                     }
                 }
+                val elapsed = startedAt.elapsedNow()
                 assertThat(result.exceptionOrNull()).isInstanceOf(TimeoutCancellationException::class.java)
+                assertThat(elapsed).isLessThan(3.seconds)
             } finally {
                 cp.close()
                 server.stop()
