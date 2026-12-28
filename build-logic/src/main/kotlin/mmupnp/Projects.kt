@@ -42,7 +42,7 @@ object Projects {
         const val SCM_DEVELOPER_CONNECTION: String = "scm:git:ssh://git@$REPOSITORY.git"
         const val LICENSE_NAME: String = "The Apache License, Version 2.0"
         const val LICENSE_URL: String = "https://www.apache.org/licenses/LICENSE-2.0.txt"
-        const val DEVELOPER_ID: String = "ryo"
-        const val DEVELOPER_NAME: String = "ryosuke"
+        const val DEVELOPER_ID: String = "ohmae"
+        const val DEVELOPER_NAME: String = "OHMAE Ryosuke"
     }
 }
