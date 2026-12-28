@@ -687,12 +687,10 @@ internal class DefaultControlPoint(
         message: SsdpMessage,
     ) {
         val udn = message.udn ?: return
-        var handled = false
         synchronized(stateLock) {
             if (activeSessionJob !== sessionJob) {
                 return
             }
-            handled = true
             val byebyeSeq = ++eventSequence
             // 進行中の旧取得が存在する場合に限り、その判定に必要な期間だけ下限シーケンスを保持する
             recordMinValidSequenceLocked(
@@ -714,9 +712,7 @@ internal class DefaultControlPoint(
                 _events.tryEmit(DiscoveryEvent.Lost(removed))
             }
         }
-        if (handled) {
-            onAfterByebyeHandled?.invoke(udn)
-        }
+        onAfterByebyeHandled?.invoke(udn)
     }
 
     private fun recordMinValidSequenceLocked(

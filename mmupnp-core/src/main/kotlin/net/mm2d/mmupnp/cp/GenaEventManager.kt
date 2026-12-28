@@ -491,13 +491,12 @@ internal class GenaEventManager(
                     if (entry.renewInProgress) {
                         // 更新進行中に旧期限を超えた場合は破棄せず、更新結果の確定を待って再判定する
                         waitRenew = entry.renewCompletion
-                        false
                     } else {
                         // UDA 1.1 Table 4-7: 有効期限切れの SID に対する NOTIFY は 412 で拒否し購読を解放する
                         removeAndCloseEntryLocked(entry = entry, cause = null)
                         expiredEntry = entry
-                        false
                     }
+                    false
                 } else {
                     val hasGap = when (val prev = entry.lastSeq) {
                         null -> seq != 0L

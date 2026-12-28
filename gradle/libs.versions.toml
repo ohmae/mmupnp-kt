@@ -47,12 +47,8 @@ kotlinxCoroutinesTest = { group = "org.jetbrains.kotlinx", name = "kotlinx-corou
 androidxTestRunner = { group = "androidx.test", name = "runner", version.ref = "androidxTestRunner" }
 androidxTestExtJunit = { group = "androidx.test.ext", name = "junit", version.ref = "androidxTestExtJunit" }
 
-# dokkaPlugin
-dokkaAndroidDocumentationPlugin = { group = "org.jetbrains.dokka", name = "android-documentation-plugin", version.ref = "dokka" }
-
 [plugins]
 androidApplication = { id = "com.android.application", version.ref = "androidGradlePlugin" }
-androidLibrary = { id = "com.android.library", version.ref = "androidGradlePlugin" }
 kotlinJvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
 kotlinCompose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 composeMultiplatform = { id = "org.jetbrains.compose", version.ref = "composeMultiplatform" }

@@ -117,9 +117,8 @@ internal class HttpServer(
                     var handedOff = false
                     try {
                         val clientJob = launch(clientDispatcher) {
-                            var afterClose: (() -> Unit)? = null
-                            try {
-                                afterClose = handleClient(client)
+                            val afterClose = try {
+                                handleClient(client)
                             } finally {
                                 closeClient(client)
                             }

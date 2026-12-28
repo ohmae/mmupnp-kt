@@ -30,7 +30,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import net.mm2d.mmupnp.Action
@@ -43,7 +42,6 @@ import net.mm2d.mmupnp.UpnpError
 import net.mm2d.mmupnp.cp.ControlPoint
 import net.mm2d.mmupnp.cp.ControlPointConfig
 import net.mm2d.mmupnp.cp.SearchTarget
-import net.mm2d.mmupnp.host.ActionHandler
 import net.mm2d.mmupnp.host.DeviceDefinition
 import net.mm2d.mmupnp.host.DeviceHost
 import net.mm2d.mmupnp.host.DeviceHostConfig
@@ -144,7 +142,7 @@ class AndroidUpnpVerificationTest {
             )
             host.setActionHandler(
                 serviceId = serviceId,
-                handler = ActionHandler { request ->
+                handler = { request ->
                     val message = request["Message"].orEmpty()
                     if (message == "fail") {
                         ActionResult.Fault(UpnpError(701, "Simulated Error"))
@@ -181,12 +179,6 @@ class AndroidUpnpVerificationTest {
                         requestedTimeout = 60.seconds,
                     )
                     assertThat(host.subscriptionCount.value).isEqualTo(1)
-                    val collected = mutableListOf<String>()
-                    val collectorJob = launch {
-                        subscription.events.take(2).toList().forEach { event ->
-                            collected.add("${event.sequenceNumber}:${event["Status"]}")
-                        }
-                    }
 
                     // SOAP 正常応答
                     val okResult = cp.invokeAction(
@@ -214,8 +206,10 @@ class AndroidUpnpVerificationTest {
                     }.exceptionOrNull()
                     assertThat(secondSubscribeError).isInstanceOf(IOException::class.java)
 
-                    withTimeout(10.seconds) {
-                        collectorJob.join()
+                    val collected = withTimeout(10.seconds) {
+                        subscription.events.take(2).toList().map { event ->
+                            "${event.sequenceNumber}:${event["Status"]}"
+                        }
                     }
                     assertThat(collected).containsExactly("0:ready", "1:echo:hello").inOrder()
 

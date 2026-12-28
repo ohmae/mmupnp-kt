@@ -1,10 +1,7 @@
 # UPnP・DLNA・ARIBの仕様索引
 
-UPnPの原典は [OCFのUPnP仕様一覧][ocf] から参照できます。mmupnp-ktの対応範囲は
-[対応範囲](../support.md)、実装・試験との対応は
-[UDA要件対応表](../reference/uda-requirements.md)と
-[AV要件対応表](../reference/upnp-av-requirements.md)を参照してください。
-用語や略称は[UPnP・DLNA用語集](../reference/glossary.md)で確認できます。
+UPnPの原典は [OCFのUPnP仕様一覧][ocf] から参照できます。
+mmupnp-ktが対応する機能は[対応範囲](../support.md)を参照してください。
 
 ## UDA
 

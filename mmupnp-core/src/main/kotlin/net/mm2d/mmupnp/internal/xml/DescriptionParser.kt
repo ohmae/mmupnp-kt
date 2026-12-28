@@ -26,6 +26,7 @@ import net.mm2d.mmupnp.Service
 import net.mm2d.mmupnp.ServiceDescription
 import net.mm2d.mmupnp.StateVariable
 import java.net.URI
+import java.net.URISyntaxException
 
 /**
  * デバイス記述（DDD）およびサービス記述（SCPD）の XML パーサー。
@@ -275,16 +276,11 @@ internal object DescriptionParser {
 
     private fun isValidAbsoluteUrl(
         candidate: String,
-    ): Boolean {
-        val trimmed = candidate.trim()
-        if (trimmed.isEmpty()) {
-            return false
-        }
-        return try {
-            val uri = URI(trimmed)
+    ): Boolean =
+        try {
+            val uri = URI(candidate)
             uri.isAbsolute && !uri.host.isNullOrBlank()
-        } catch (_: Exception) {
+        } catch (_: URISyntaxException) {
             false
         }
-    }
 }
