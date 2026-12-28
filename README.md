@@ -11,13 +11,33 @@ DeviceHost（広告・記述配信・SOAP 応答・GENA 通知）の双方を `:
 - **Coroutines / `Flow` ネイティブ**: `suspend` 関数と `StateFlow` / `SharedFlow` / `Flow` による構造化並行性設計
 - **不変データモデル**: `Device` / `Service` / `Action` / `StateVariable` は通信状態を持たず、
   UI 状態管理へそのまま安全に利用可能
-- **最小限の依存関係**: `:mmupnp-core` のランタイム依存は `kotlin-stdlib` と `kotlinx-coroutines-core` のみ
+- **依存関係**: `:mmupnp-core` が直接依存するのは Kotlin 標準ライブラリと `kotlinx-coroutines-core` のみ
 - **実機互換性と安全境界**: 仕様準拠の出力と実機仕様違反への寛容な入力、URL 検証（SSRF / DNS リバインディング対策）を両立
 
 ## 動作環境
 
 - **JVM**: Java 11 以上
 - **Android**: Android 12（API 31）以上
+
+通信には IPv4 と平文 HTTP を使用します。信頼できる LAN 内で利用してください。
+
+## ソースから試す
+
+ビルドには JDK 25 を使用します。リポジトリのルートで次のコマンドを実行すると、
+コアライブラリの検証とビルドができます。
+
+```sh
+./gradlew :mmupnp-core:check :mmupnp-core:assemble
+```
+
+デスクトップサンプルを試すには、別々のターミナルで次のコマンドを実行します。
+
+```sh
+./gradlew :sample-device:run
+./gradlew :sample-browser:run
+```
+
+デバイス側で「Start」を押してから、ブラウザ側で「Start」を押すと探索が始まります。
 
 ## モジュール構成
 

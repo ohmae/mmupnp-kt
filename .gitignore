@@ -49,3 +49,23 @@ local.properties
 ehthumbs.db
 Thumbs.db
 /docs/dokka
+
+# ローカルの認証情報・署名鍵
+.env
+.env.*
+!.env.example
+key.properties
+keystore.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.key
+*.pem
+secring.gpg
+
+# 通信記録・JVM の診断出力
+*.pcap
+*.pcapng
+*.hprof
+hs_err_pid*.log
