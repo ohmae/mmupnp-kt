@@ -28,16 +28,22 @@ import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.Truth.assertWithMessage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import net.mm2d.mmupnp.Action
+import net.mm2d.mmupnp.ActionResult
 import net.mm2d.mmupnp.Argument
 import net.mm2d.mmupnp.ArgumentDirection
 import net.mm2d.mmupnp.Device
 import net.mm2d.mmupnp.StateVariable
+import net.mm2d.mmupnp.UpnpError
 import net.mm2d.mmupnp.cp.ControlPoint
 import net.mm2d.mmupnp.cp.ControlPointConfig
 import net.mm2d.mmupnp.cp.SearchTarget
+import net.mm2d.mmupnp.host.ActionHandler
 import net.mm2d.mmupnp.host.DeviceDefinition
 import net.mm2d.mmupnp.host.DeviceHost
 import net.mm2d.mmupnp.host.DeviceHostConfig
@@ -108,6 +114,134 @@ class AndroidUpnpVerificationTest {
                         cp.devices.first { list -> list.none { it.udn == udn } }
                     }
                     assertThat(cp.findDevice(udn)).isNull()
+                } finally {
+                    host.stop()
+                    cp.stop()
+                    host.close()
+                    cp.close()
+                }
+            }
+        }
+
+    @Test
+    fun ControlPointとDeviceHost_Android上でfetchDeviceとSOAP制御およびGENAイベント購読が一貫動作する(): Unit =
+        runBlocking {
+            if (Build.VERSION.SDK_INT >= API_ANDROID_17) {
+                assumeTrue(
+                    "ACCESS_LOCAL_NETWORK must be granted for self-hosted SOAP/GENA test",
+                    isLocalNetworkPermissionGranted(),
+                )
+            }
+            val udn = "uuid:00000000-0000-0000-0000-00000000a002"
+            val serviceId = "urn:upnp-org:serviceId:Echo"
+            val host = DeviceHost(
+                device = verificationDefinition(udn),
+                config = DeviceHostConfig(
+                    allowLoopback = false,
+                    advertisementMaxAge = 1800.seconds,
+                    maxSubscriptionsPerService = 1,
+                ),
+            )
+            host.setActionHandler(
+                serviceId = serviceId,
+                handler = ActionHandler { request ->
+                    val message = request["Message"].orEmpty()
+                    if (message == "fail") {
+                        ActionResult.Fault(UpnpError(701, "Simulated Error"))
+                    } else {
+                        host.updateStateVariables(serviceId, mapOf("Status" to "echo:$message"))
+                        ActionResult.Success(mapOf("Reply" to "echo:$message"))
+                    }
+                },
+            )
+            val cp = ControlPoint(
+                config = ControlPointConfig(
+                    allowLoopback = false,
+                ),
+            )
+            withMulticastLock {
+                try {
+                    host.start()
+                    val descriptionUrl = host.endpoints.value.first().descriptionUrl
+                    cp.start()
+
+                    // fetchDevice で直接 DDD + SCPD を取得できること
+                    val fetched = cp.fetchDevice(
+                        location = descriptionUrl,
+                        fetchServiceDescriptions = true,
+                    )
+                    assertThat(fetched.udn).isEqualTo(udn)
+                    val service = fetched.findServiceById(serviceId)
+                    assertThat(service).isNotNull()
+                    assertThat(service?.description).isNotNull()
+
+                    // GENA イベント購読を開始し、初期イベント（SEQ: 0）と SOAP 経由の状態変更通知を受信できること
+                    val subscription = cp.subscribe(
+                        service = service!!,
+                        requestedTimeout = 60.seconds,
+                    )
+                    assertThat(host.subscriptionCount.value).isEqualTo(1)
+                    val collected = mutableListOf<String>()
+                    val collectorJob = launch {
+                        subscription.events.take(2).toList().forEach { event ->
+                            collected.add("${event.sequenceNumber}:${event["Status"]}")
+                        }
+                    }
+
+                    // SOAP 正常応答
+                    val okResult = cp.invokeAction(
+                        service = service,
+                        actionName = "Ping",
+                        arguments = mapOf("Message" to "hello"),
+                    )
+                    assertThat(okResult.getOrThrow()["Reply"]).isEqualTo("echo:hello")
+
+                    // SOAP Fault 応答
+                    val faultResult = cp.invokeAction(
+                        service = service,
+                        actionName = "Ping",
+                        arguments = mapOf("Message" to "fail"),
+                    )
+                    assertThat(faultResult).isInstanceOf(ActionResult.Fault::class.java)
+                    assertThat((faultResult as ActionResult.Fault).error.code).isEqualTo(701)
+
+                    // maxSubscriptionsPerService = 1 のため、購読中の追加購読は拒否されること
+                    val secondSubscribeError = runCatching {
+                        cp.subscribe(
+                            service = service,
+                            requestedTimeout = 60.seconds,
+                        )
+                    }.exceptionOrNull()
+                    assertThat(secondSubscribeError).isInstanceOf(IOException::class.java)
+
+                    withTimeout(10.seconds) {
+                        collectorJob.join()
+                    }
+                    assertThat(collected).containsExactly("0:ready", "1:echo:hello").inOrder()
+
+                    // UNSUBSCRIBE が実際に DeviceHost へ到達して購読枠が解放されることを subscriptionCount と再購読で検証する
+                    subscription.unsubscribe()
+                    withTimeout(5.seconds) {
+                        host.subscriptionCount.first { it == 0 }
+                    }
+
+                    val resubscribed = cp.subscribe(
+                        service = service,
+                        requestedTimeout = 60.seconds,
+                    )
+                    try {
+                        assertThat(host.subscriptionCount.value).isEqualTo(1)
+                        val initialEvent = withTimeout(10.seconds) {
+                            resubscribed.events.first()
+                        }
+                        assertThat(initialEvent.sequenceNumber).isEqualTo(0L)
+                        assertThat(initialEvent["Status"]).isEqualTo("echo:hello")
+                    } finally {
+                        resubscribed.unsubscribe()
+                    }
+                    withTimeout(5.seconds) {
+                        host.subscriptionCount.first { it == 0 }
+                    }
                 } finally {
                     host.stop()
                     cp.stop()
@@ -335,6 +469,12 @@ class AndroidUpnpVerificationTest {
                                     name = "Message",
                                     direction = ArgumentDirection.IN,
                                     relatedStateVariableName = "Status",
+                                ),
+                                Argument(
+                                    name = "Reply",
+                                    direction = ArgumentDirection.OUT,
+                                    relatedStateVariableName = "Status",
+                                    isReturnValue = true,
                                 ),
                             ),
                         ),

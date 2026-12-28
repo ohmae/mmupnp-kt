@@ -357,7 +357,7 @@ internal class DefaultControlPoint(
         if (response.statusCode in 200..299 || response.statusCode == 500) {
             return SoapCodec.parseActionResponse(
                 statusCode = response.statusCode,
-                xml = response.bodyAsString(),
+                xml = response.bodyAsXmlString(),
                 expectedActionName = trimmedAction,
             )
         }
@@ -575,7 +575,7 @@ internal class DefaultControlPoint(
         }
         val parsed = withContext(Dispatchers.Default) {
             DescriptionParser.parseDeviceDescription(
-                xml = dddResponse.bodyAsString(),
+                xml = dddResponse.bodyAsXmlString(),
                 location = location,
                 effectiveUrl = dddResponse.finalUrl.ifBlank { location },
             )
@@ -601,7 +601,7 @@ internal class DefaultControlPoint(
                     val response = getResponse(service.scpdUrl)
                     if (response.statusCode in 200..299) {
                         withContext(Dispatchers.Default) {
-                            DescriptionParser.parseServiceDescription(response.bodyAsString())
+                            DescriptionParser.parseServiceDescription(response.bodyAsXmlString())
                         }
                     } else {
                         null

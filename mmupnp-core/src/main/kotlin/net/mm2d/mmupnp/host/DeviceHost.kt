@@ -151,8 +151,20 @@ public interface DeviceHost : AutoCloseable {
 /**
  * 標準実装の [DeviceHost] インスタンスを生成する。
  *
+ * 現行の [DeviceHost] 公開 API（[DeviceHost.setActionHandler]・[DeviceHost.updateStateVariables]・
+ * [DeviceHost.stateVariables]）は `serviceId` をキーとして対象サービスを特定するため、
+ * 本ライブラリでは埋め込みデバイスを含むデバイスツリー全体で `serviceId` が一意であることを要求する。
+ * また、DDD 出力・解析結果との一致を保つため、`serviceId` に前後の空白や XML 1.0 禁止文字を含めることはできない。
+ *
+ * 各サービスの配信パス（`scpdPath`・`controlPath`・`eventSubPath`）はクエリ・フラグメント・
+ * 先頭の複数スラッシュ（`//`）・パストラバーサルを含まない安全なオリジン形式パスである必要があり、
+ * 同種パス間の重複および `scpdPath` と [DeviceHost.DESCRIPTION_PATH] の衝突は許可されない
+ * （異なる HTTP メソッドでルーティングされる異種パス間の共有は許可される）。
+ *
  * @param device 公開するデバイスの不変定義
  * @param config 動作設定
+ * @throws IllegalArgumentException `serviceId` が空・前後空白あり・XML 禁止文字あり・ツリー内重複の場合、
+ * または配信パスが不正もしくは同種パス間で衝突している場合
  */
 public fun DeviceHost(
     device: DeviceDefinition,

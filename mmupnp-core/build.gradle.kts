@@ -3,6 +3,7 @@ plugins {
     alias(libs.plugins.mmupnpDokka)
     alias(libs.plugins.mmupnpKover)
     alias(libs.plugins.mmupnpDependencyGuard)
+    alias(libs.plugins.mmupnpBinaryCompatibility)
     alias(libs.plugins.mmupnpMavenPublish)
 }
 

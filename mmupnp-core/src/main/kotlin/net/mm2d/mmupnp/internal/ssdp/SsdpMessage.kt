@@ -91,9 +91,13 @@ internal sealed interface SsdpMessage {
         const val NTS_UPDATE: String = "ssdp:update"
 
         private val MAX_AGE_REGEX: Regex = Regex("max-age\\s*=\\s*(\\d+)", RegexOption.IGNORE_CASE)
+        private val WHITESPACE_REGEX: Regex = Regex("\\s+")
 
         /**
          * UDP パケットのバイト列を SSDP メッセージへパースする。不正なパケットは `null` を返す。
+         *
+         * 実機ルーター・家電の中には先頭に空行を含むパケットや、ステータス行に複数の空白を含む
+         * （例: `HTTP/1.1  200 OK`）パケットを送る機器があるため、寛容に解釈する。
          */
         fun parse(
             data: ByteArray,
@@ -106,12 +110,13 @@ internal sealed interface SsdpMessage {
             }
             val text = String(data, 0, length, StandardCharsets.ISO_8859_1)
             val lines = text.split("\r\n", "\n")
-            val startLine = lines.firstOrNull()?.trim().orEmpty()
-            if (startLine.isEmpty()) {
+            val startIndex = lines.indexOfFirst { it.trim().isNotEmpty() }
+            if (startIndex < 0) {
                 return null
             }
+            val startLine = lines[startIndex].trim()
             val entries = mutableListOf<Pair<String, String>>()
-            for (i in 1 until lines.size) {
+            for (i in (startIndex + 1) until lines.size) {
                 val line = lines[i]
                 if (line.isEmpty()) {
                     break
@@ -128,7 +133,7 @@ internal sealed interface SsdpMessage {
             }
             val headers = HttpHeaders.fromList(entries)
             return if (startLine.startsWith("HTTP/", ignoreCase = true)) {
-                val parts = startLine.split(' ')
+                val parts = startLine.split(WHITESPACE_REGEX)
                 val statusCode = parts.getOrNull(1)?.toIntOrNull() ?: return null
                 Response(
                     statusCode = statusCode,
@@ -137,7 +142,7 @@ internal sealed interface SsdpMessage {
                     remotePort = remotePort,
                 )
             } else {
-                val method = startLine.substringBefore(' ').uppercase()
+                val method = startLine.split(WHITESPACE_REGEX).firstOrNull()?.uppercase().orEmpty()
                 if (method.isEmpty()) {
                     return null
                 }

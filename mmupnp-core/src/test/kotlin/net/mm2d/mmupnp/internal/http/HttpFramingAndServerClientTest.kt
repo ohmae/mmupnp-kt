@@ -117,6 +117,46 @@ class HttpFramingAndServerClientTest {
     }
 
     @Test
+    fun `HttpFraming 100 Continue中間応答を読み飛ばして最終応答を取得し過多な1xxは拒否する`() {
+        val withContinue = "HTTP/1.1 100 Continue\r\n\r\n" +
+            "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone"
+        val response = HttpFraming.readResponse(
+            input = ByteArrayInputStream(withContinue.toByteArray(StandardCharsets.ISO_8859_1)),
+            isHeadRequest = false,
+            maxHeaderBytes = 4096,
+            maxBodyBytes = 4096,
+        )
+        assertThat(response.statusCode).isEqualTo(200)
+        assertThat(response.bodyAsString()).isEqualTo("done")
+
+        val tooManyInterim = "HTTP/1.1 100 Continue\r\n\r\n".repeat(6) +
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+        assertThrows(HttpProtocolException::class.java) {
+            HttpFraming.readResponse(
+                input = ByteArrayInputStream(tooManyInterim.toByteArray(StandardCharsets.ISO_8859_1)),
+                isHeadRequest = false,
+                maxHeaderBytes = 4096,
+                maxBodyBytes = 4096,
+            )
+        }
+    }
+
+    @Test
+    fun `HttpServer パーセントエンコーディングされたパストラバーサル変種をすべて拒否する`() {
+        assertThat(HttpServer.isSafeTargetPath("/description.xml")).isTrue()
+        assertThat(HttpServer.isSafeTargetPath("/scpd/0.xml?v=1")).isTrue()
+        assertThat(HttpServer.isSafeTargetPath("/../etc/passwd")).isFalse()
+        assertThat(HttpServer.isSafeTargetPath("/%2e%2e/etc/passwd")).isFalse()
+        assertThat(HttpServer.isSafeTargetPath("/%2e./etc/passwd")).isFalse()
+        assertThat(HttpServer.isSafeTargetPath("/.%2e/etc/passwd")).isFalse()
+        assertThat(HttpServer.isSafeTargetPath("/foo%2fbar")).isFalse()
+        assertThat(HttpServer.isSafeTargetPath("/foo%5cbar")).isFalse()
+        assertThat(HttpServer.isSafeTargetPath("/foo%00bar")).isFalse()
+        assertThat(HttpServer.isSafeTargetPath("/foo%2")).isFalse()
+        assertThat(HttpServer.isSafeTargetPath("http://127.0.0.1/description.xml")).isFalse()
+    }
+
+    @Test
     fun `HttpServer HTTP10要求にはHTTP10で応答しパストラバーサルと未対応メソッドを拒否する`() =
         runBlocking {
             val server = HttpServer(

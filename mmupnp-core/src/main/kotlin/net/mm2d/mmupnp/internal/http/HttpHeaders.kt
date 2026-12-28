@@ -116,16 +116,28 @@ internal class HttpHeaders private constructor(
         }
 
         /**
+         * HTTP ヘッダ値に CR/LF や不正な制御文字が含まれないかを判定する。
+         */
+        fun isValidHeaderValue(
+            value: String,
+        ): Boolean {
+            for (ch in value) {
+                val code = ch.code
+                if (ch == '\r' || ch == '\n' || (code < 0x20 && ch != '\t') || code == 0x7F) {
+                    return false
+                }
+            }
+            return true
+        }
+
+        /**
          * HTTP ヘッダ値に CR/LF や不正な制御文字が含まれないことを検証する。
          */
         fun validateHeaderValue(
             value: String,
         ) {
-            for (ch in value) {
-                val code = ch.code
-                if (ch == '\r' || ch == '\n' || (code < 0x20 && ch != '\t') || code == 0x7F) {
-                    throw HttpProtocolException("Invalid control character in HTTP header value")
-                }
+            if (!isValidHeaderValue(value)) {
+                throw HttpProtocolException("Invalid control character in HTTP header value")
             }
         }
 

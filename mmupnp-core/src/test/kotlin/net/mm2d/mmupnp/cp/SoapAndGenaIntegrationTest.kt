@@ -2626,4 +2626,134 @@ class SoapAndGenaIntegrationTest {
                 fakeServer.stop()
             }
         }
+
+    @Test
+    fun `GENA NTおよびNTSヘッダの大文字小文字揺れを含むSUBSCRIBEとNOTIFYを受理できる`(): Unit =
+        runBlocking {
+            val loopback = NetworkInterface.getByInetAddress(InetAddress.getLoopbackAddress())
+            val rawClient = HttpClient(
+                urlValidator = TargetUrlValidator(
+                    policy = UrlValidationPolicy.LOCAL_NETWORK_ONLY,
+                    allowLoopback = true,
+                ),
+                connectTimeout = 2.seconds,
+                readTimeout = 2.seconds,
+                totalTimeout = 5.seconds,
+                maxRedirects = 0,
+                maxHeaderBytes = 16 * 1024,
+                maxBodyBytes = 64 * 1024,
+                userAgent = "Test/1.0",
+            )
+
+            // 1) DeviceHost 側: NT の大文字小文字が揺れた SUBSCRIBE（NT: UPnP:event）を受理する
+            val host = DefaultDeviceHost(
+                device = sampleDeviceDefinition(udn = "uuid:00000000-0000-0000-0000-000000000801"),
+                config = DeviceHostConfig(
+                    interfaces = listOf(loopback),
+                    allowLoopback = true,
+                    advertisementMaxAge = 1800.seconds,
+                ),
+                multicastPort = 19231,
+            )
+            // 2) ControlPoint 側: NT / NTS の大文字小文字が揺れた NOTIFY を受信して EventMessage に配送する
+            val sid = "uuid:00000000-0000-0000-0000-000000000802"
+            val capturedCallback = CompletableDeferred<String>()
+            val fakeServer = HttpServer(
+                port = 0,
+                bindAddress = InetAddress.getLoopbackAddress(),
+                serverHeader = "Test/1.0 UPnP/1.1 Fake/1.0",
+                readTimeout = 5.seconds,
+                totalTimeout = 5.seconds,
+                maxHeaderBytes = 16 * 1024,
+                maxBodyBytes = 64 * 1024,
+                maxConcurrentConnections = 8,
+                allowedMethods = setOf("SUBSCRIBE", "UNSUBSCRIBE"),
+                handler = { request ->
+                    if (request.method == "SUBSCRIBE") {
+                        val cb = GenaCodec.parseCallbackUrls(request.headers["CALLBACK"])?.firstOrNull()
+                        if (cb != null) {
+                            capturedCallback.complete(cb)
+                        }
+                        HttpResponse(
+                            version = HttpVersion.HTTP_1_1,
+                            statusCode = 200,
+                            reasonPhrase = "OK",
+                            headers = HttpHeaders.of("SID" to sid, "TIMEOUT" to "Second-60"),
+                        )
+                    } else {
+                        HttpResponse(HttpVersion.HTTP_1_1, 200, "OK", HttpHeaders.EMPTY)
+                    }
+                },
+            )
+            val cp = DefaultControlPoint(
+                config = ControlPointConfig(
+                    interfaces = listOf(loopback),
+                    allowLoopback = true,
+                ),
+                multicastPort = 19232,
+                hostResolver = HostResolver.SYSTEM,
+            )
+
+            val fakePort = fakeServer.start(this)
+            try {
+                host.start()
+                val hostPort = host.endpoints.value.first().port
+                val subscribeResponse = rawClient.request(
+                    method = "SUBSCRIBE",
+                    url = "http://127.0.0.1:$hostPort/event/0",
+                    headers = HttpHeaders.of(
+                        "CALLBACK" to "<http://127.0.0.1:$fakePort/noop>",
+                        "NT" to "UPnP:Event",
+                        "TIMEOUT" to "Second-60",
+                    ),
+                )
+                assertThat(subscribeResponse.statusCode).isEqualTo(200)
+                val grantedSid = subscribeResponse.headers["SID"]
+                assertThat(grantedSid).isNotEmpty()
+                assertThat(host.subscriptionCount.value).isEqualTo(1)
+                rawClient.request(
+                    method = "UNSUBSCRIBE",
+                    url = "http://127.0.0.1:$hostPort/event/0",
+                    headers = HttpHeaders.of("SID" to grantedSid!!),
+                )
+
+                cp.start()
+                val sub = cp.subscribe(
+                    service = Service(
+                        serviceType = serviceType,
+                        serviceId = serviceId,
+                        scpdUrl = "",
+                        controlUrl = "",
+                        eventSubUrl = "http://127.0.0.1:$fakePort/event",
+                    ),
+                    requestedTimeout = 60.seconds,
+                    autoRenew = false,
+                )
+                val callbackUrl = withTimeout(5.seconds) { capturedCallback.await() }
+                val notifyBody = GenaCodec
+                    .buildPropertySetXml(mapOf("LastMessage" to "mixed-case"))
+                    .toByteArray(StandardCharsets.UTF_8)
+                val notifyResponse = rawClient.request(
+                    method = "NOTIFY",
+                    url = callbackUrl,
+                    headers = HttpHeaders.of(
+                        "CONTENT-TYPE" to SoapCodec.CONTENT_TYPE_XML_UTF8,
+                        "NT" to "UPnP:Event",
+                        "NTS" to "UPnP:PropChange",
+                        "SID" to sid,
+                        "SEQ" to "0",
+                    ),
+                    body = notifyBody,
+                )
+                assertThat(notifyResponse.statusCode).isEqualTo(200)
+                val event = withTimeout(5.seconds) { sub.events.first() }
+                assertThat(event.sequenceNumber).isEqualTo(0L)
+                assertThat(event["LastMessage"]).isEqualTo("mixed-case")
+                sub.unsubscribe()
+            } finally {
+                cp.stop()
+                host.stop()
+                fakeServer.stop()
+            }
+        }
 }

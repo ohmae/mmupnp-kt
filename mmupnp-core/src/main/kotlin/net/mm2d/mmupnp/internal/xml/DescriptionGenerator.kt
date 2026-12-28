@@ -18,7 +18,10 @@ package net.mm2d.mmupnp.internal.xml
 
 import net.mm2d.mmupnp.ArgumentDirection
 import net.mm2d.mmupnp.host.DeviceDefinition
+import net.mm2d.mmupnp.host.DeviceHost
 import net.mm2d.mmupnp.host.ServiceDefinition
+import net.mm2d.mmupnp.internal.http.HttpServer
+import java.net.URI
 
 /**
  * 配信パスを確定済みのサービス定義と生成済み SCPD XML の組。
@@ -45,15 +48,35 @@ internal object DescriptionGenerator {
         device: DeviceDefinition,
     ): Map<ServiceDefinition, ResolvedHostedService> {
         val result = linkedMapOf<ServiceDefinition, ResolvedHostedService>()
+        val usedServiceIds = mutableSetOf<String>()
+        val usedScpdPaths = mutableSetOf<String>()
+        val usedControlPaths = mutableSetOf<String>()
+        val usedEventSubPaths = mutableSetOf<String>()
         var index = 0
         fun visit(
             current: DeviceDefinition,
         ) {
             for (service in current.services) {
+                validateServiceId(service.serviceId)
+                require(usedServiceIds.add(service.serviceId)) {
+                    "Duplicate serviceId in DeviceDefinition: ${service.serviceId}"
+                }
                 val id = index++
-                val scpdPath = normalizePath(service.scpdPath, "/scpd/$id.xml")
-                val controlPath = normalizePath(service.controlPath, "/control/$id")
-                val eventSubPath = normalizePath(service.eventSubPath, "/event/$id")
+                val scpdPath = normalizeAndValidatePath(service.scpdPath, "/scpd/$id.xml", "scpdPath")
+                val controlPath = normalizeAndValidatePath(service.controlPath, "/control/$id", "controlPath")
+                val eventSubPath = normalizeAndValidatePath(service.eventSubPath, "/event/$id", "eventSubPath")
+                require(scpdPath != DeviceHost.DESCRIPTION_PATH) {
+                    "scpdPath conflicts with description path: $scpdPath"
+                }
+                require(usedScpdPaths.add(scpdPath)) {
+                    "Duplicate scpdPath in DeviceDefinition: $scpdPath"
+                }
+                require(usedControlPaths.add(controlPath)) {
+                    "Duplicate controlPath in DeviceDefinition: $controlPath"
+                }
+                require(usedEventSubPaths.add(eventSubPath)) {
+                    "Duplicate eventSubPath in DeviceDefinition: $eventSubPath"
+                }
                 result[service] = ResolvedHostedService(
                     definition = service,
                     scpdPath = scpdPath,
@@ -261,14 +284,69 @@ internal object DescriptionGenerator {
         }
     }
 
-    private fun normalizePath(
+    private fun normalizeAndValidatePath(
         configured: String,
         fallback: String,
+        label: String,
     ): String {
         val trimmed = configured.trim()
         if (trimmed.isEmpty()) {
             return fallback
         }
-        return if (trimmed.startsWith('/')) trimmed else "/$trimmed"
+        val normalized = if (trimmed.startsWith('/')) trimmed else "/$trimmed"
+        validateHostedPath(
+            path = normalized,
+            label = label,
+        )
+        return normalized
+    }
+
+    private fun validateServiceId(
+        serviceId: String,
+    ) {
+        require(serviceId.isNotBlank()) {
+            "ServiceDefinition.serviceId must not be blank"
+        }
+        require(serviceId == serviceId.trim()) {
+            "ServiceDefinition.serviceId must not have leading or trailing whitespace: '$serviceId'"
+        }
+        require(XmlWriter.hasOnlyAllowedXmlChars(serviceId)) {
+            "ServiceDefinition.serviceId contains disallowed XML character or unpaired surrogate"
+        }
+    }
+
+    private fun validateHostedPath(
+        path: String,
+        label: String,
+    ) {
+        require(!path.startsWith("//")) {
+            "$label must not start with '//': $path"
+        }
+        require('?' !in path && '#' !in path) {
+            "$label must not contain query or fragment: $path"
+        }
+        for (ch in path) {
+            val code = ch.code
+            require(code in 0x21..<0x7F) {
+                "$label contains invalid character: $path"
+            }
+        }
+        require(HttpServer.isSafePath(path)) {
+            "$label is not a safe HTTP path: $path"
+        }
+        val parsed = try {
+            URI(path)
+        } catch (e: Exception) {
+            throw IllegalArgumentException("$label is not a valid URI path: $path", e)
+        }
+        require(
+            parsed.scheme == null &&
+                parsed.rawAuthority == null &&
+                parsed.rawQuery == null &&
+                parsed.rawFragment == null &&
+                parsed.rawPath == path,
+        ) {
+            "$label must be a plain origin-form path: $path"
+        }
     }
 }

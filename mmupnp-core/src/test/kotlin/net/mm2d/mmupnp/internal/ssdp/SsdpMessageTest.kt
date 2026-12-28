@@ -65,4 +65,18 @@ class SsdpMessageTest {
         assertThat(response.location).isEqualTo("http://192.168.1.50:49152/description.xml")
         assertThat(response.cacheControlMaxAge).isEqualTo(600.seconds)
     }
+
+    @Test
+    fun `SsdpMessage 先頭空行やステータス行に複数空白を含む実機SSDP応答を寛容にパースできる`() {
+        val quirkyPacket = "\r\nHTTP/1.1  200   OK\r\n" +
+            "cache-control: no-cache=\"Ext\", max-age = 900\r\n" +
+            "LOCATION:http://192.0.2.15:8080/desc.xml\r\n" +
+            "USN: uuid:00000000-0000-0000-0000-000000000011::upnp:rootdevice\r\n" +
+            "\r\n"
+        val parsed = SsdpMessage.parse(quirkyPacket.toByteArray()) as SsdpMessage.Response
+        assertThat(parsed.statusCode).isEqualTo(200)
+        assertThat(parsed.location).isEqualTo("http://192.0.2.15:8080/desc.xml")
+        assertThat(parsed.cacheControlMaxAge).isEqualTo(900.seconds)
+        assertThat(parsed.udn).isEqualTo("uuid:00000000-0000-0000-0000-000000000011")
+    }
 }

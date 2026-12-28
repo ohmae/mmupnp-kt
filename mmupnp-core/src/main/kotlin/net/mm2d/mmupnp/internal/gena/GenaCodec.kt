@@ -47,23 +47,31 @@ internal object GenaCodec {
      * `TIMEOUT` ヘッダ値（例: `Second-1800`）を解析する。
      *
      * UDA 1.1 §4.1.1 に従い、`Second-infinite` や不正形式は `null` として扱う。
+     * カンマ区切りで複数候補を提示するクライアント（例: `Second-1800, Second-300`）に対しても、
+     * 先頭から解釈可能な最初の正の秒数を採用する。
      */
     fun parseTimeoutHeader(
         header: String?,
     ): Duration? {
-        val trimmed = header?.trim() ?: return null
-        if (!trimmed.startsWith("Second-", ignoreCase = true)) {
+        val raw = header?.trim() ?: return null
+        if (raw.isEmpty()) {
             return null
         }
-        val rawValue = trimmed.substring(7).trim()
-        if (rawValue.equals("infinite", ignoreCase = true)) {
-            return null
+        for (part in raw.split(',')) {
+            val trimmed = part.trim()
+            if (!trimmed.startsWith("Second-", ignoreCase = true)) {
+                continue
+            }
+            val rawValue = trimmed.substring(7).trim()
+            if (rawValue.equals("infinite", ignoreCase = true)) {
+                continue
+            }
+            val seconds = rawValue.toLongOrNull() ?: continue
+            if (seconds > 0L) {
+                return seconds.seconds
+            }
         }
-        val seconds = rawValue.toLongOrNull() ?: return null
-        if (seconds <= 0L) {
-            return null
-        }
-        return seconds.seconds
+        return null
     }
 
     /**

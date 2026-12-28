@@ -323,11 +323,62 @@ internal class HttpServer(
                 return false
             }
             val pathOnly = target.substringBefore('?')
-            if ('\u0000' in pathOnly || '\\' in pathOnly) {
+            return isSafePath(pathOnly)
+        }
+
+        /**
+         * クエリを除いたパス文字列が HTTP サーバーで安全に受理できる形式かを検証する。
+         *
+         * [net.mm2d.mmupnp.internal.xml.DescriptionGenerator] の配信パス検証とも共有し、
+         * 登録時とリクエスト受付時の判定を一致させる。
+         */
+        internal fun isSafePath(
+            path: String,
+        ): Boolean {
+            if (!path.startsWith('/')) {
                 return false
             }
-            val segments = pathOnly.split('/')
-            return segments.none { it == ".." || it.equals("%2e%2e", ignoreCase = true) }
+            if ('\u0000' in path || '\\' in path) {
+                return false
+            }
+            val decoded = decodePercentPath(path) ?: return false
+            if ('\u0000' in decoded || '\\' in decoded) {
+                return false
+            }
+            // エンコードされたスラッシュ（%2F）やバックスラッシュ（%5C）による境界回避も拒否する
+            val lower = path.lowercase()
+            if ("%2f" in lower || "%5c" in lower || "%00" in lower) {
+                return false
+            }
+            val rawSegments = path.split('/')
+            val decodedSegments = decoded.split('/')
+            return rawSegments.none { it == ".." } && decodedSegments.none { it == ".." }
+        }
+
+        private fun decodePercentPath(
+            path: String,
+        ): String? {
+            if ('%' !in path) {
+                return path
+            }
+            val builder = StringBuilder(path.length)
+            var i = 0
+            while (i < path.length) {
+                val ch = path[i]
+                if (ch != '%') {
+                    builder.append(ch)
+                    i++
+                    continue
+                }
+                if (i + 2 >= path.length) {
+                    return null
+                }
+                val hi = path[i + 1].digitToIntOrNull(16) ?: return null
+                val lo = path[i + 2].digitToIntOrNull(16) ?: return null
+                builder.append(((hi shl 4) or lo).toChar())
+                i += 3
+            }
+            return builder.toString()
         }
 
         internal fun simpleErrorResponse(

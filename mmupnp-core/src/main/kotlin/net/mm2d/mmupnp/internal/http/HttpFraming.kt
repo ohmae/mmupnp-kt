@@ -29,6 +29,7 @@ import kotlin.time.TimeMark
  */
 internal object HttpFraming {
     private const val MAX_HEADER_LINES: Int = 128
+    private const val MAX_INTERIM_RESPONSES: Int = 5
 
     /**
      * 入力ストリームから HTTP リクエストを読み取る。
@@ -73,6 +74,9 @@ internal object HttpFraming {
 
     /**
      * 入力ストリームから HTTP レスポンスを読み取る。
+     *
+     * RFC 9110 §15.2.1 に従い、`100 Continue` 等の 1xx 中間応答（`101 Switching Protocols` を除く）を
+     * 受信した場合は最終応答まで読み飛ばす。無限ループ防止のため最大 [MAX_INTERIM_RESPONSES] 回に制限する。
      */
     fun readResponse(
         input: InputStream,
@@ -82,48 +86,59 @@ internal object HttpFraming {
         deadline: DeadlineGuard? = null,
     ): HttpResponse {
         val stream = input as? BufferedInputStream ?: BufferedInputStream(input)
-        val headerBlock = readHeaderBlock(
-            input = stream,
-            maxHeaderBytes = maxHeaderBytes,
-            deadline = deadline,
-        )
-        val firstSpace = headerBlock.startLine.indexOf(' ')
-        if (firstSpace <= 0) {
-            throw HttpProtocolException("Malformed HTTP status line: ${headerBlock.startLine}")
-        }
-        val version = HttpVersion.parse(headerBlock.startLine.substring(0, firstSpace))
-        val rest = headerBlock.startLine.substring(firstSpace + 1).trimStart()
-        val secondSpace = rest.indexOf(' ')
-        val statusText = if (secondSpace < 0) rest else rest.substring(0, secondSpace)
-        val reasonPhrase = if (secondSpace < 0) "" else rest.substring(secondSpace + 1)
-        val statusCode = statusText.toIntOrNull()
-            ?: throw HttpProtocolException("Invalid HTTP status code: $statusText")
-        if (statusCode !in 100..599) {
-            throw HttpProtocolException("Out-of-range HTTP status code: $statusCode")
-        }
-
-        val hasNoBody = isHeadRequest ||
-            statusCode in 100..199 ||
-            statusCode == 204 ||
-            statusCode == 304
-        val body = if (hasNoBody) {
-            ByteArray(0)
-        } else {
-            readBody(
+        var interimCount = 0
+        while (true) {
+            val headerBlock = readHeaderBlock(
                 input = stream,
-                headers = headerBlock.headers,
-                maxBodyBytes = maxBodyBytes,
-                allowReadUntilEof = true,
+                maxHeaderBytes = maxHeaderBytes,
                 deadline = deadline,
             )
+            val firstSpace = headerBlock.startLine.indexOf(' ')
+            if (firstSpace <= 0) {
+                throw HttpProtocolException("Malformed HTTP status line: ${headerBlock.startLine}")
+            }
+            val version = HttpVersion.parse(headerBlock.startLine.substring(0, firstSpace))
+            val rest = headerBlock.startLine.substring(firstSpace + 1).trimStart()
+            val secondSpace = rest.indexOf(' ')
+            val statusText = if (secondSpace < 0) rest else rest.substring(0, secondSpace)
+            val reasonPhrase = if (secondSpace < 0) "" else rest.substring(secondSpace + 1)
+            val statusCode = statusText.toIntOrNull()
+                ?: throw HttpProtocolException("Invalid HTTP status code: $statusText")
+            if (statusCode !in 100..599) {
+                throw HttpProtocolException("Out-of-range HTTP status code: $statusCode")
+            }
+
+            if (statusCode in 100..199 && statusCode != 101) {
+                interimCount++
+                if (interimCount > MAX_INTERIM_RESPONSES) {
+                    throw HttpProtocolException("Too many HTTP 1xx interim responses: $interimCount")
+                }
+                continue
+            }
+
+            val hasNoBody = isHeadRequest ||
+                statusCode == 101 ||
+                statusCode == 204 ||
+                statusCode == 304
+            val body = if (hasNoBody) {
+                ByteArray(0)
+            } else {
+                readBody(
+                    input = stream,
+                    headers = headerBlock.headers,
+                    maxBodyBytes = maxBodyBytes,
+                    allowReadUntilEof = true,
+                    deadline = deadline,
+                )
+            }
+            return HttpResponse(
+                version = version,
+                statusCode = statusCode,
+                reasonPhrase = reasonPhrase,
+                headers = headerBlock.headers,
+                body = body,
+            )
         }
-        return HttpResponse(
-            version = version,
-            statusCode = statusCode,
-            reasonPhrase = reasonPhrase,
-            headers = headerBlock.headers,
-            body = body,
-        )
     }
 
     private data class HeaderBlock(

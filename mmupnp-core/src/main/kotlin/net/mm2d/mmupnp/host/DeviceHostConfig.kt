@@ -16,6 +16,7 @@
 
 package net.mm2d.mmupnp.host
 
+import net.mm2d.mmupnp.internal.http.HttpHeaders
 import net.mm2d.mmupnp.internal.toImmutableList
 import java.net.NetworkInterface
 import kotlin.coroutines.CoroutineContext
@@ -26,25 +27,32 @@ import kotlin.time.Duration.Companion.seconds
 /**
  * [DeviceHost] の動作設定。
  *
+ * 各種タイムアウトは有限値（`isFinite()`）である必要がある。
+ * SSDP `CACHE-CONTROL: max-age` および GENA `TIMEOUT: Second-N` として整数秒で通信する
+ * [advertisementMaxAge]・[defaultSubscriptionTimeout]・[maxSubscriptionTimeout] は `1.seconds` 以上の
+ * 有限値である必要があり、秒未満の端数は切り捨てて整数秒で適用される。
+ *
  * @property interfaces SSDP 送受信および HTTP 待受に使用するネットワークインターフェース
  * （空の場合は稼働中の IPv4 インターフェースを自動選択）。選択された各インターフェースの IPv4 アドレスにのみ
  * HTTP サーバーをバインドし、SSDP 広告と HTTP 公開範囲を一致させる。
  * @property allowLoopback ループバックインターフェースを利用対象に含めるか
- * @property port 各インターフェースの HTTP サーバー待受ポート（`0` の場合は空きポートを自動選択）
- * @property advertisementMaxAge SSDP `CACHE-CONTROL: max-age` の有効期限（既定 1800 秒）。
- * 自動再広告はこの値の半分を目安に実行される。
- * @property serverHeader HTTP / SSDP の `SERVER` ヘッダ値
- * @property httpReadTimeout HTTP サーバーの 1 回の読取タイムアウト
- * @property httpTotalTimeout HTTP サーバーのリクエスト読取全体期限
- * @property maxHeaderBytes HTTP リクエストヘッダの最大バイト数
- * @property maxBodyBytes HTTP リクエストボディの最大バイト数
- * @property maxConcurrentConnections インターフェースごとの HTTP サーバー最大同時接続数
+ * @property port 各インターフェースの HTTP サーバー待受ポート（`0..65535`、`0` の場合は空きポートを自動選択）
+ * @property advertisementMaxAge SSDP `CACHE-CONTROL: max-age` の有効期限（`1.seconds` 以上の有限値、既定 1800 秒）。
+ * 自動再広告は整数秒へ正規化した値の 40% 以上 50% 未満のランダムな間隔で実行される。
+ * @property serverHeader HTTP / SSDP の `SERVER` ヘッダ値（CR/LF および不正制御文字を含まないこと）
+ * @property httpReadTimeout HTTP サーバーの 1 回の読取タイムアウト（正の有限値）
+ * @property httpTotalTimeout HTTP サーバーのリクエスト読取全体期限（正の有限値）
+ * @property maxHeaderBytes HTTP リクエストヘッダの最大バイト数（正の整数）
+ * @property maxBodyBytes HTTP リクエストボディの最大バイト数（正の整数）
+ * @property maxConcurrentConnections インターフェースごとの HTTP サーバー最大同時接続数（正の整数）
  * @property defaultSubscriptionTimeout GENA `SUBSCRIBE` で `TIMEOUT` 未指定または `infinite` 時の既定購読期間
- * @property maxSubscriptionTimeout GENA `SUBSCRIBE` で許可する購読期間の最大値
- * @property maxSubscriptionsPerService サービスごとの最大同時 GENA 購読数
- * @property eventDeliveryTimeout GENA `NOTIFY` 配信 1 件の接続・読取全体期限
+ * （`1.seconds` 以上の有限値かつ [maxSubscriptionTimeout] 以下）
+ * @property maxSubscriptionTimeout GENA `SUBSCRIBE` で許可する購読期間の最大値（`1.seconds` 以上の有限値）
+ * @property maxSubscriptionsPerService サービスごとの最大同時 GENA 購読数（正の整数）
+ * @property eventDeliveryTimeout GENA `NOTIFY` 配信 1 件の接続・読取全体期限（正の有限値）
  * @property coroutineContext 内部処理のベースとなる [CoroutineContext]。
  * 外部の `Job` を含む場合、内部スコープはその子 `SupervisorJob` として起動される。
+ * @throws IllegalArgumentException いずれかの設定値が許容範囲外、または [serverHeader] に不正な制御文字が含まれる場合
  */
 public class DeviceHostConfig(
     interfaces: List<NetworkInterface> = emptyList(),
@@ -64,6 +72,49 @@ public class DeviceHostConfig(
     public val coroutineContext: CoroutineContext = EmptyCoroutineContext,
 ) {
     public val interfaces: List<NetworkInterface> = interfaces.toImmutableList()
+
+    init {
+        require(port in 0..65535) {
+            "port must be in 0..65535: $port"
+        }
+        require(advertisementMaxAge.isFinite() && advertisementMaxAge >= 1.seconds) {
+            "advertisementMaxAge must be finite and at least 1 second: $advertisementMaxAge"
+        }
+        require(httpReadTimeout.isFinite() && httpReadTimeout > Duration.ZERO) {
+            "httpReadTimeout must be finite and positive: $httpReadTimeout"
+        }
+        require(httpTotalTimeout.isFinite() && httpTotalTimeout > Duration.ZERO) {
+            "httpTotalTimeout must be finite and positive: $httpTotalTimeout"
+        }
+        require(maxHeaderBytes > 0) {
+            "maxHeaderBytes must be positive: $maxHeaderBytes"
+        }
+        require(maxBodyBytes > 0) {
+            "maxBodyBytes must be positive: $maxBodyBytes"
+        }
+        require(maxConcurrentConnections > 0) {
+            "maxConcurrentConnections must be positive: $maxConcurrentConnections"
+        }
+        require(defaultSubscriptionTimeout.isFinite() && defaultSubscriptionTimeout >= 1.seconds) {
+            "defaultSubscriptionTimeout must be finite and at least 1 second: $defaultSubscriptionTimeout"
+        }
+        require(maxSubscriptionTimeout.isFinite() && maxSubscriptionTimeout >= 1.seconds) {
+            "maxSubscriptionTimeout must be finite and at least 1 second: $maxSubscriptionTimeout"
+        }
+        require(defaultSubscriptionTimeout <= maxSubscriptionTimeout) {
+            "defaultSubscriptionTimeout ($defaultSubscriptionTimeout) must not exceed " +
+                "maxSubscriptionTimeout ($maxSubscriptionTimeout)"
+        }
+        require(maxSubscriptionsPerService > 0) {
+            "maxSubscriptionsPerService must be positive: $maxSubscriptionsPerService"
+        }
+        require(eventDeliveryTimeout.isFinite() && eventDeliveryTimeout > Duration.ZERO) {
+            "eventDeliveryTimeout must be finite and positive: $eventDeliveryTimeout"
+        }
+        require(HttpHeaders.isValidHeaderValue(serverHeader)) {
+            "serverHeader must not contain CR/LF or invalid control characters"
+        }
+    }
 
     /**
      * 一部の設定を差し替えた新しい [DeviceHostConfig] を返す。

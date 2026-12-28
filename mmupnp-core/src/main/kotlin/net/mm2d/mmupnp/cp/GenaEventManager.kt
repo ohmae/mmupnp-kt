@@ -460,8 +460,9 @@ internal class GenaEventManager(
             return HttpServer.simpleErrorResponse(400, "Bad Request")
         }
         val sid = request.headers["SID"]?.trim()
-        if (nt != GenaCodec.NT_UPNP_EVENT ||
-            nts != GenaCodec.NTS_PROPCHANGE ||
+        // 実機の中には NT / NTS の大文字小文字が揺れる機器があるため大文字小文字無視で照合する
+        if (!nt.equals(GenaCodec.NT_UPNP_EVENT, ignoreCase = true) ||
+            !nts.equals(GenaCodec.NTS_PROPCHANGE, ignoreCase = true) ||
             sid.isNullOrEmpty()
         ) {
             return HttpServer.simpleErrorResponse(412, "Precondition Failed")
@@ -469,7 +470,7 @@ internal class GenaEventManager(
         val seq = GenaCodec.parseSeqHeader(request.headers["SEQ"])
             ?: return HttpServer.simpleErrorResponse(400, "Bad Request")
         val properties = try {
-            GenaCodec.parsePropertySetXml(request.bodyAsString())
+            GenaCodec.parsePropertySetXml(request.bodyAsXmlString())
         } catch (_: XmlParseException) {
             return HttpServer.simpleErrorResponse(400, "Bad Request")
         }

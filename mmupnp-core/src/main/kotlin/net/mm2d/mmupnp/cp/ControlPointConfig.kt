@@ -17,6 +17,7 @@
 package net.mm2d.mmupnp.cp
 
 import net.mm2d.mmupnp.UrlValidationPolicy
+import net.mm2d.mmupnp.internal.http.HttpHeaders
 import net.mm2d.mmupnp.internal.toImmutableList
 import java.net.NetworkInterface
 import kotlin.coroutines.CoroutineContext
@@ -27,21 +28,25 @@ import kotlin.time.Duration.Companion.seconds
 /**
  * [ControlPoint] の動作設定。
  *
+ * 各種タイムアウトは正の有限値（`isFinite()` かつ `> Duration.ZERO`）、
+ * 上限値は正の整数（[maxRedirects] は 0 以上）、ポート番号は `0..65535` である必要がある。
+ *
  * @property interfaces 探索に使用するネットワークインターフェース
  * （空の場合は稼働中の IPv4 インターフェースを自動選択）
  * @property allowLoopback ループバックインターフェースを探索および接続先検証で許可するか
- * @property httpConnectTimeout HTTP 接続タイムアウト
- * @property httpReadTimeout HTTP 1 回の読取タイムアウト
- * @property httpTotalTimeout HTTP リクエスト全体の読取期限（既定 30 秒）
- * @property maxRedirects HTTP リダイレクトの最大追従回数（`0` でリダイレクト無効）
- * @property maxHeaderBytes HTTP レスポンスヘッダの最大バイト数
- * @property maxBodyBytes HTTP レスポンスボディの最大バイト数
+ * @property httpConnectTimeout HTTP 接続タイムアウト（正の有限値）
+ * @property httpReadTimeout HTTP 1 回の読取タイムアウト（正の有限値）
+ * @property httpTotalTimeout HTTP リクエスト全体の読取期限（正の有限値、既定 30 秒）
+ * @property maxRedirects HTTP リダイレクトの最大追従回数（`0` 以上、`0` でリダイレクト無効）
+ * @property maxHeaderBytes HTTP レスポンスヘッダの最大バイト数（正の整数）
+ * @property maxBodyBytes HTTP レスポンスボディの最大バイト数（正の整数）
  * @property urlValidationPolicy `LOCATION`・`SCPDURL`・`controlURL`・`eventSubURL`・リダイレクト先の URL 検証ポリシー
- * @property eventCallbackPort GENA `NOTIFY` 受信サーバーの待受ポート（`0` の場合は空きポートを自動選択）
- * @property maxConcurrentEventConnections GENA `NOTIFY` 受信サーバーのインターフェースあたり最大同時接続数
- * @property userAgent HTTP / SSDP の `USER-AGENT` ヘッダ値
+ * @property eventCallbackPort GENA `NOTIFY` 受信サーバーの待受ポート（`0..65535`、`0` の場合は空きポートを自動選択）
+ * @property maxConcurrentEventConnections GENA `NOTIFY` 受信サーバーのインターフェースあたり最大同時接続数（正の整数）
+ * @property userAgent HTTP / SSDP の `USER-AGENT` ヘッダ値（CR/LF および不正制御文字を含まないこと）
  * @property coroutineContext 内部処理のベースとなる [CoroutineContext]。
  * 外部の `Job` を含む場合、内部スコープはその子 `SupervisorJob` として起動される。
+ * @throws IllegalArgumentException いずれかの設定値が許容範囲外、または [userAgent] に不正な制御文字が含まれる場合
  */
 public class ControlPointConfig(
     interfaces: List<NetworkInterface> = emptyList(),
@@ -59,6 +64,36 @@ public class ControlPointConfig(
     public val coroutineContext: CoroutineContext = EmptyCoroutineContext,
 ) {
     public val interfaces: List<NetworkInterface> = interfaces.toImmutableList()
+
+    init {
+        require(httpConnectTimeout.isFinite() && httpConnectTimeout > Duration.ZERO) {
+            "httpConnectTimeout must be finite and positive: $httpConnectTimeout"
+        }
+        require(httpReadTimeout.isFinite() && httpReadTimeout > Duration.ZERO) {
+            "httpReadTimeout must be finite and positive: $httpReadTimeout"
+        }
+        require(httpTotalTimeout.isFinite() && httpTotalTimeout > Duration.ZERO) {
+            "httpTotalTimeout must be finite and positive: $httpTotalTimeout"
+        }
+        require(maxRedirects >= 0) {
+            "maxRedirects must be non-negative: $maxRedirects"
+        }
+        require(maxHeaderBytes > 0) {
+            "maxHeaderBytes must be positive: $maxHeaderBytes"
+        }
+        require(maxBodyBytes > 0) {
+            "maxBodyBytes must be positive: $maxBodyBytes"
+        }
+        require(eventCallbackPort in 0..65535) {
+            "eventCallbackPort must be in 0..65535: $eventCallbackPort"
+        }
+        require(maxConcurrentEventConnections > 0) {
+            "maxConcurrentEventConnections must be positive: $maxConcurrentEventConnections"
+        }
+        require(HttpHeaders.isValidHeaderValue(userAgent)) {
+            "userAgent must not contain CR/LF or invalid control characters"
+        }
+    }
 
     /**
      * 一部の設定を差し替えた新しい [ControlPointConfig] を返す。

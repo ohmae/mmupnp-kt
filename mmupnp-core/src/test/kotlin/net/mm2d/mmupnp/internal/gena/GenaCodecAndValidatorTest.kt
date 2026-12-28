@@ -38,6 +38,8 @@ class GenaCodecAndValidatorTest {
         assertThat(GenaCodec.parseTimeoutHeader("second-60")).isEqualTo(60.seconds)
         // UDA 1.1 §4.1.1: infinite は非推奨のため無視して null 扱い
         assertThat(GenaCodec.parseTimeoutHeader("Second-infinite")).isNull()
+        // カンマ区切り複数指定時は先頭から有効な正の秒数を採用する
+        assertThat(GenaCodec.parseTimeoutHeader("Second-infinite, Second-600, Second-300")).isEqualTo(600.seconds)
         assertThat(GenaCodec.parseTimeoutHeader("Second-0")).isNull()
         assertThat(GenaCodec.parseTimeoutHeader("invalid")).isNull()
 

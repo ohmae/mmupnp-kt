@@ -388,8 +388,8 @@ internal class DefaultDeviceHost(
             }
 
             hostScope.launch {
-                val interval = (config.advertisementMaxAge / 2).coerceAtLeast(1.seconds)
                 while (isActive) {
+                    val interval = calculateAdvertisementRefreshInterval(config.advertisementMaxAge)
                     delay(interval)
                     val snapshot = synchronized(resourceLock) { boundInterfaces.toList() }
                     advertiseBindings(snapshot)
@@ -665,7 +665,7 @@ internal class DefaultDeviceHost(
         }
         val parsed = try {
             SoapCodec.parseActionRequest(
-                xml = request.bodyAsString(),
+                xml = request.bodyAsXmlString(),
                 soapActionHeader = request.headers["SOAPACTION"],
             )
         } catch (_: XmlParseException) {
@@ -803,7 +803,7 @@ internal class DefaultDeviceHost(
         }
 
         // 新規購読（SUBSCRIBE with NT and CALLBACK）
-        if (ntHeader != GenaCodec.NT_UPNP_EVENT) {
+        if (!ntHeader.equals(GenaCodec.NT_UPNP_EVENT, ignoreCase = true)) {
             return HttpServer.simpleErrorResponse(412, "Precondition Failed")
         }
         val callbackUrls = GenaCodec.parseCallbackUrls(callbackHeader)
@@ -999,13 +999,14 @@ internal class DefaultDeviceHost(
         }
     }
 
-    private fun resolveSubscriptionTimeout(
+    internal fun resolveSubscriptionTimeout(
         header: String?,
     ): Duration {
-        val requested = GenaCodec.parseTimeoutHeader(header)
-            ?: config.defaultSubscriptionTimeout
-        val maxAllowed = config.maxSubscriptionTimeout.coerceAtLeast(1.seconds)
-        return requested.coerceIn(1.seconds, maxAllowed)
+        val maxAllowedSeconds = config.maxSubscriptionTimeout.inWholeSeconds.coerceAtLeast(1L)
+        val defaultSeconds = config.defaultSubscriptionTimeout.inWholeSeconds.coerceIn(1L, maxAllowedSeconds)
+        val requestedSeconds = GenaCodec.parseTimeoutHeader(header)?.inWholeSeconds ?: defaultSeconds
+        // 内部の有効期限と TIMEOUT: Second-N ヘッダの値を整数秒で完全に一致させる
+        return requestedSeconds.coerceIn(1L, maxAllowedSeconds).seconds
     }
 
     private fun requireServiceExists(
@@ -1077,9 +1078,23 @@ internal class DefaultDeviceHost(
         return targets
     }
 
-    private companion object {
-        val HOST_ALLOWED_METHODS: Set<String> = setOf("GET", "HEAD", "POST", "SUBSCRIBE", "UNSUBSCRIBE")
-        val SUBSCRIPTION_CHECK_INTERVAL: Duration = 5.seconds
-        const val SUBSCRIPTION_QUEUE_CAPACITY: Int = 64
+    internal companion object {
+        private val HOST_ALLOWED_METHODS: Set<String> = setOf("GET", "HEAD", "POST", "SUBSCRIBE", "UNSUBSCRIBE")
+        private val SUBSCRIPTION_CHECK_INTERVAL: Duration = 5.seconds
+        private const val SUBSCRIPTION_QUEUE_CAPACITY: Int = 64
+
+        /**
+         * UDA 1.1 §1.2.2 に従い、送信する `CACHE-CONTROL: max-age`（整数秒）の
+         * 40% 以上 50% 未満の範囲でランダムな自動再広告間隔を算出する。
+         */
+        internal fun calculateAdvertisementRefreshInterval(
+            advertisementMaxAge: Duration,
+            random: Random = Random.Default,
+        ): Duration {
+            val seconds = advertisementMaxAge.inWholeSeconds.coerceAtLeast(1L)
+            val minMillis = seconds * 400L
+            val maxExclusiveMillis = seconds * 500L
+            return random.nextLong(minMillis, maxExclusiveMillis).milliseconds
+        }
     }
 }

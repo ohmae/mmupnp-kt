@@ -102,7 +102,33 @@ internal class XmlWriter {
     private fun appendEscaped(
         value: String,
     ) {
-        for (ch in value) {
+        var i = 0
+        while (i < value.length) {
+            val ch = value[i]
+            if (ch.isHighSurrogate()) {
+                if (i + 1 < value.length && value[i + 1].isLowSurrogate()) {
+                    val low = value[i + 1]
+                    val codePoint = Character.toCodePoint(ch, low)
+                    if (isAllowedXmlCodePoint(codePoint)) {
+                        builder.append(ch).append(low)
+                    }
+                    i += 2
+                    continue
+                }
+                // 単独の上位サロゲートは XML 1.0 禁止文字のため除去する
+                i++
+                continue
+            }
+            if (ch.isLowSurrogate()) {
+                // 単独の下位サロゲートは XML 1.0 禁止文字のため除去する
+                i++
+                continue
+            }
+            // XML 1.0 で禁止された制御文字・非文字は出力前に除去し、常に整形式 XML を保証する
+            if (!isAllowedXmlCodePoint(ch.code)) {
+                i++
+                continue
+            }
             when (ch) {
                 '&' -> builder.append("&amp;")
                 '<' -> builder.append("&lt;")
@@ -111,6 +137,53 @@ internal class XmlWriter {
                 '\'' -> builder.append("&apos;")
                 else -> builder.append(ch)
             }
+            i++
+        }
+    }
+
+    companion object {
+        /**
+         * Unicode コードポイントが XML 1.0 §2.2 の `Char` 範囲に含まれるかを判定する。
+         */
+        fun isAllowedXmlCodePoint(
+            codePoint: Int,
+        ): Boolean =
+            codePoint == 0x09 ||
+                codePoint == 0x0A ||
+                codePoint == 0x0D ||
+                codePoint in 0x20..0xD7FF ||
+                codePoint in 0xE000..0xFFFD ||
+                codePoint in 0x10000..0x10FFFF
+
+        /**
+         * 文字列が XML 1.0 で許可された文字のみで構成されているか（単独サロゲートや禁止制御文字を含まないか）を判定する。
+         */
+        fun hasOnlyAllowedXmlChars(
+            text: String,
+        ): Boolean {
+            var i = 0
+            while (i < text.length) {
+                val ch = text[i]
+                if (ch.isHighSurrogate()) {
+                    if (i + 1 >= text.length || !text[i + 1].isLowSurrogate()) {
+                        return false
+                    }
+                    val codePoint = Character.toCodePoint(ch, text[i + 1])
+                    if (!isAllowedXmlCodePoint(codePoint)) {
+                        return false
+                    }
+                    i += 2
+                    continue
+                }
+                if (ch.isLowSurrogate()) {
+                    return false
+                }
+                if (!isAllowedXmlCodePoint(ch.code)) {
+                    return false
+                }
+                i++
+            }
+            return true
         }
     }
 }

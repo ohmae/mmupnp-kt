@@ -43,8 +43,11 @@ internal object DescriptionParser {
         effectiveUrl: String = location,
     ): Device {
         val root = XmlParser.parse(xml)
-        val urlBase = root.childText("URLBase")?.takeIf { it.isNotBlank() }
-            ?: effectiveUrl.ifBlank { location }
+        val fallbackBaseUrl = effectiveUrl.ifBlank { location }
+        // 実機には <URLBase> に不正な文字列や相対パスを書く例があるため、有効な絶対 URI の場合のみ採用する
+        val urlBase = root.childText("URLBase")
+            ?.takeIf { isValidAbsoluteUrl(it) }
+            ?: fallbackBaseUrl
         val deviceElement = root.child("device")
             ?: throw XmlParseException("Missing <device> element in device description")
         return parseDeviceElement(
@@ -241,6 +244,11 @@ internal object DescriptionParser {
 
     /**
      * RFC 3986 に基づき相対 URL をベース URL に対して解決する。
+     *
+     * 実機の中には `<URLBase>http://192.168.1.1:8080</URLBase>`（末尾 `/` なし）と
+     * 先頭 `/` なしの相対パス（例: `scpd/cds.xml`）を組み合わせる機器がある。
+     * Java の `URI.resolve` はパスが空のベース URI に対して `http://host:portscpd/cds.xml` のように
+     * 誤結合するため、ベース URI のパスが空の場合は `/` を補ってから解決する。
      */
     internal fun resolveUrl(
         baseUrl: String,
@@ -251,9 +259,32 @@ internal object DescriptionParser {
             return trimmed
         }
         return try {
-            URI(baseUrl.trim()).resolve(trimmed).toString()
+            val rawBase = URI(baseUrl.trim())
+            val normalizedBase = if (rawBase.scheme != null && rawBase.rawAuthority != null &&
+                rawBase.rawPath.isNullOrEmpty()
+            ) {
+                URI("${baseUrl.trim()}/")
+            } else {
+                rawBase
+            }
+            normalizedBase.resolve(trimmed).toString()
         } catch (_: Exception) {
             trimmed
+        }
+    }
+
+    private fun isValidAbsoluteUrl(
+        candidate: String,
+    ): Boolean {
+        val trimmed = candidate.trim()
+        if (trimmed.isEmpty()) {
+            return false
+        }
+        return try {
+            val uri = URI(trimmed)
+            uri.isAbsolute && !uri.host.isNullOrBlank()
+        } catch (_: Exception) {
+            false
         }
     }
 }
