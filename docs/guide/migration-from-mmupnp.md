@@ -233,11 +233,9 @@ fun subscribeEvents(
   画像データの取得はアプリ側の画像ローダー（Coil 等）または HTTP クライアントで行ってください。
 - **`Device` の `findAction` 直接呼び出し**: `mmupnp-kt` では `device.findServiceById(...)` または
   `device.findServiceByType(...)` で対象サービスを特定してから `service.findAction(...)` を呼び出します。
-  複数サービス間でアクション名が重複するケースでの曖昧さを避けるための設計です。
-- **IPv6 デュアルスタック**: 旧版 v3.1.6 では IPv4/IPv6 デュアルスタックが既定でしたが、
-  `mmupnp-kt` の現行実装は IPv4 のみ対応しており、IPv6 は未対応です。IPv6 対応方針は
-  [IPv6 デュアルスタック対応検討](https://github.com/ohmae/mmupnp-kt/blob/main/docs/design/ipv6-consideration.md) を参照してください。
+- **IPv6**: 旧版 v3.1.6 では IPv4/IPv6 デュアルスタックが既定でした。
+  移行前に、利用するネットワークと対象機器が IPv4 で通信できることを確認してください。
 - **ネットワークインターフェースの変化への追従**: Android 等で Wi-Fi 切り替えが発生した場合は、
   アプリ側でネットワーク変化を検知し、`stop()` → `start()` で再起動してください。
-- **UPnP AV（MediaServer / MediaRenderer / DIDL-Lite）**: `:mmupnp-core` は UDA コアに責務を絞っています。
-  UPnP AV の専用抽象化は別モジュールとして検討中です（[UPnP AV モジュール検討](https://github.com/ohmae/mmupnp-kt/blob/main/docs/design/upnp-av-consideration.md)）。
+- **UPnP AV**: MediaServer や MediaRenderer を操作する場合は、サービスごとに
+  アクションを呼び出してください。DIDL-Lite の解析と生成はアプリ側で行います。

@@ -5,13 +5,7 @@
 - **JVM**: Java 11 以上
 - **Android**: Android 12（API 31）以上
 
-`:mmupnp-core` は JVM 11 をターゲットにビルドしています。
-Android 12 では、最小構成のアプリで依存関係の解決、ビルド、SSDP による機器の探索、
-HTTP によるデバイス記述の取得を検証しています。
-
-Android 17（API 37）以降で `targetSdk >= 37` の場合は、
-`ACCESS_LOCAL_NETWORK` 権限の許可が必要です。
-権限を拒否された場合の処理も含めて、[利用ガイド](./guide/usage.md) を参照してください。
+導入方法と Android の権限設定は [利用ガイド](./usage.md) を参照してください。
 
 ## 2. UDA コア（`:mmupnp-core`）の対応範囲
 
@@ -21,10 +15,6 @@ Android 17（API 37）以降で `targetSdk >= 37` の場合は、
   GENA の通知先制限など、UDA 2.0 で明確になった安全上の要件も取り入れています。
 - **受信**: UDA 1.0 / 1.1 / 2.0 の機器を対象としています。
   一部の機器が返す仕様に沿わない応答も、安全に処理できる範囲で受け入れます。
-
-各仕様の原典は GitHub の
-[UPnP・DLNA・ARIB の仕様索引](https://github.com/ohmae/mmupnp-kt/blob/main/docs/spec/README.md)
-を参照してください。
 
 ### 2.2 機能一覧
 
@@ -38,22 +28,13 @@ Android 17（API 37）以降で `targetSdk >= 37` の場合は、
 ### 2.3 ネットワーク対応
 
 IPv4 に対応し、複数のネットワークインターフェースを利用できます。
-UDA 2.0 Annex A が求める IPv6 デュアルスタック対応は今後の検討項目です。
+IPv6 のみの環境では機器の探索や操作はできません。
 
 ## 3. 利用上の制約
 
-- **旧版との互換性**: 旧 `ohmae/mmupnp` からパッケージ構成、クラス設計、API が変わりました。
-  既存のアプリを移行する際は [移行ガイド](./guide/migration-from-mmupnp.md) を参照してください。
 - **通信範囲**: 信頼できる LAN 内で平文 HTTP を使用します。
   UPnP Cloud（UDA 2.0 Annex C）、HTTPS、TLS、Device Protection には対応していません。
 - **Android との連携**: `MulticastLock` の取得、`ACCESS_LOCAL_NETWORK` 権限の宣言と取得、
   Android Lifecycle に合わせた起動・停止はアプリ側で行ってください。
-
-## 4. 今後検討する拡張モジュール
-
-次の機能は追加モジュールとして検討しています。
-
-- **UPnP AV**: MediaServer / MediaRenderer、ContentDirectory、ConnectionManager、
-  AVTransport、RenderingControl、DIDL-Lite パース／生成
-- **DLNA / ARIB 拡張**: `protocolInfo`、`DLNA.ORG_PN`、ARIB TR-B14 / TR-B15 系の番組メタデータ拡張
-- **Android 向け補助モジュール**: `MulticastLock` やネットワーク監視などの Android 連携ヘルパー
+- **メディア機器の操作**: UPnP AV 専用の API や DLNA・ARIB 拡張は含まれていません。
+  再生などの操作には、機器が提供するサービスのアクションを指定して呼び出します。

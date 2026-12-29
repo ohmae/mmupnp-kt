@@ -22,7 +22,7 @@ JDK 25 でリポジトリをビルドできる環境を用意し、信頼でき�
 
 ## アプリに組み込む
 
-[利用ガイド](./guide/usage.md) で Gradle の設定と Android の権限を確認できます。
+[利用ガイド](./usage.md) で Gradle の設定と Android の権限を確認できます。
 クラスや関数の詳細は <a href="./api/" target="_self">API リファレンス</a> で確認できます。
 
 | やりたいこと | 使用するクラス |
@@ -31,4 +31,4 @@ JDK 25 でリポジトリをビルドできる環境を用意し、信頼でき�
 | デバイスを公開し、操作に応答して状態変化を通知する | `DeviceHost` |
 
 対応する仕様や制約は [対応範囲](./support.md)、
-旧版の API との対応は [移行ガイド](./guide/migration-from-mmupnp.md) を参照してください。
+旧版の API との対応は [移行ガイド](./migration-from-mmupnp.md) を参照してください。

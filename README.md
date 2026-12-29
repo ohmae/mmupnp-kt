@@ -49,21 +49,26 @@ DeviceHost（広告・記述配信・SOAP 応答・GENA 通知）の双方を `:
 | `:verification:android` | Android 12 / 17 ランタイム・権限検証用最小アプリおよび計装テスト |
 | `:verification:lan-responder` | 外部 LAN 疎通・権限検証用の応答相手ハーネス |
 
-## ドキュメント
+## ライブラリを利用する方へ
 
 [ドキュメントサイト](https://ohmae.github.io/mmupnp-kt/)
 
 - [利用ガイド](docs/guide/usage.md)
 - [旧版（ohmae/mmupnp）からの移行ガイド](docs/guide/migration-from-mmupnp.md)
-- [対応範囲](docs/support.md)
-- [設計・開発方針](docs/guide/design-policy.md)
+- [対応範囲](docs/guide/support.md)
+- [API リファレンス](https://ohmae.github.io/mmupnp-kt/api/)
+
+## ライブラリを開発する方へ
+
+- [コードスタイル](docs/design/code-style.md)
+- [設計・開発方針](docs/design/design-policy.md)
 - [IPv6 デュアルスタック対応検討](docs/design/ipv6-consideration.md)
 - [別モジュールでの UPnP AV 検討](docs/design/upnp-av-consideration.md)
 - [UPnP・DLNA・ARIB の仕様索引](docs/spec/README.md)
 
 ### API リファレンス（Dokka）
 
-[API リファレンス](https://ohmae.github.io/mmupnp-kt/api/) は `main` への push ごとに更新されます。
+API リファレンスは `main` への push ごとに更新されます。
 ローカルで生成する場合は以下を実行してください。
 
 ```sh

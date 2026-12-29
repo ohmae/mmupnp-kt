@@ -5,7 +5,7 @@
 
 ## 1. 背景と位置づけ
 
-現行の `:mmupnp-core` は [設計・開発方針](../guide/design-policy.md) に基づき、
+現行の `:mmupnp-core` は [設計・開発方針](design-policy.md) に基づき、
 UDA 1.1（IPv4）を基準として ControlPoint / DeviceHost の全体像を構築しています。
 一方で、UDA 2.0 Annex A では IPv6（および IPv4/IPv6 デュアルスタック）が規定されており、
 現行実装では将来の拡張に備えて IPv4 固有処理を `internal` パッケージへ隔離しています。

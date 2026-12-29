@@ -10,18 +10,18 @@ export default defineConfig({
     base,
     head: [['link', { rel: 'icon', type: 'image/svg+xml', href: base + 'icon.svg' }]],
     outDir: '../build/site',
-    srcExclude: ['design/**', 'spec/**', 'guide/design-policy.md', 'guide/code-style.md'],
+    srcDir: 'guide',
     themeConfig: {
         logo: '/icon.svg',
         nav: [
-            { text: '利用ガイド', link: '/guide/usage' },
+            { text: '利用ガイド', link: '/usage' },
             api,
         ],
         sidebar: [
             { text: 'はじめに', link: '/' },
-            { text: '利用ガイド', link: '/guide/usage' },
+            { text: '利用ガイド', link: '/usage' },
             { text: '対応範囲', link: '/support' },
-            { text: '旧版からの移行', link: '/guide/migration-from-mmupnp' },
+            { text: '旧版からの移行', link: '/migration-from-mmupnp' },
             api,
         ],
         socialLinks: [{ icon: 'github', link: 'https://github.com/ohmae/mmupnp-kt' }],

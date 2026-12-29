@@ -48,10 +48,18 @@ Android 固有の制御（`WifiManager.MulticastLock` の取得、ネットワ�
 | `:verification:android` | Android 12 / 17 ランタイム・権限検証用最小アプリおよび計装テスト | 非公開・検証専用（サンプルと分離） |
 | `:verification:lan-responder` | 外部 LAN 疎通・権限検証用の応答相手ハーネス | 非公開・検証専用（サンプルと分離） |
 
-UPnP AV（MediaServer / MediaRenderer / DIDL-Lite 等）向けのライブラリは、
-UDA コアが完成・安定してから別モジュールとして追加を検討する。
+### 2.3 拡張モジュールの検討範囲
 
-### 2.3 パッケージ構成
+UDA コアの安定後に、次の機能を別モジュールとして検討する。
+
+- **UPnP AV**: MediaServer / MediaRenderer、ContentDirectory、ConnectionManager、
+  AVTransport、RenderingControl、DIDL-Lite パース／生成
+- **DLNA / ARIB 拡張**: `protocolInfo`、`DLNA.ORG_PN`、ARIB TR-B14 / TR-B15 系の番組メタデータ拡張
+- **Android 向け補助モジュール**: `MulticastLock` やネットワーク監視などの Android 連携ヘルパー
+
+各仕様の原典は [UPnP・DLNA・ARIB の仕様索引](../spec/README.md) を参照する。
+
+### 2.4 パッケージ構成
 
 - `net.mm2d.mmupnp`: UDA 共通モデル（デバイス・サービス・アクション・状態変数等）および共通型
 - `net.mm2d.mmupnp.cp`: ControlPoint 向け公開 API

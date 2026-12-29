@@ -6,7 +6,7 @@
 
 ## 1. 背景とモジュール分割方針（提案）
 
-[設計・開発方針](../guide/design-policy.md) および [対応範囲](../support.md) に示すとおり、
+[設計・開発方針](design-policy.md) および [対応範囲](../guide/support.md) に示すとおり、
 本プロジェクトの最終的な活用像は Android 向け UPnP プレーヤー／サーバーを含むメディアセンターアプリの
 基盤となることです。現行の `:mmupnp-core` は UDA（SSDP / DDD / SCPD / SOAP / GENA）の
 汎用コアに責務を絞り、ランタイム依存を `kotlin-stdlib` と `kotlinx-coroutines-core` のみに維持しています。

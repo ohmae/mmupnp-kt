@@ -1,7 +1,7 @@
 # UPnP・DLNA・ARIBの仕様索引
 
 UPnPの原典は [OCFのUPnP仕様一覧][ocf] から参照できます。
-mmupnp-ktが対応する機能は[対応範囲](../support.md)を参照してください。
+mmupnp-ktが対応する機能は[対応範囲](../guide/support.md)を参照してください。
 
 ## UDA
 

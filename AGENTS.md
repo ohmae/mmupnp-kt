@@ -34,9 +34,9 @@
 
 ## 参照資料
 
-- コードの作成・変更時は [コードスタイル](docs/guide/code-style.md) に従ってください。
+- コードの作成・変更時は [コードスタイル](docs/design/code-style.md) に従ってください。
   インデントや改行などの書式設定は [.editorconfig](.editorconfig) も参照してください。
-- 設計・実装時は [設計方針](docs/guide/design-policy.md) を確認してください。
+- 設計・実装時は [設計方針](docs/design/design-policy.md) を確認してください。
 - UPnPのプロトコル要件は [UPnP公式仕様の索引](docs/spec/README.md) から原典を参照してください。
   取得した原典と検索用テキストは、Git管理対象外の `docs/spec/local/` に置きます。
 
