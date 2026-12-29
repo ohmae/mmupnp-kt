@@ -823,7 +823,7 @@ internal class DefaultDeviceHost(
         val sid = "uuid:${UUID.randomUUID()}"
         val initialGate = CompletableDeferred<Boolean>()
 
-        val registered = synchronized(stateLock) {
+        synchronized(stateLock) {
             evictExpiredSubscriptionsLocked()
             val countForService = subscriptionsBySid.values.count { it.serviceId == serviceId }
             if (countForService >= config.maxSubscriptionsPerService) {
@@ -878,10 +878,6 @@ internal class DefaultDeviceHost(
                 deliveryJob = deliveryJob,
             )
             _subscriptionCount.value = subscriptionsBySid.size
-            true
-        }
-        if (!registered) {
-            return HttpServer.simpleErrorResponse(503, "Service Unavailable")
         }
 
         onBeforeSubscribeResponse?.invoke()
