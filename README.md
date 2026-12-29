@@ -61,13 +61,14 @@ DeviceHost（広告・記述配信・SOAP 応答・GENA 通知）の双方を `:
 
 ### API リファレンス（Dokka）
 
-API リファレンス HTML は Git 管理対象外のため、ローカルで以下を実行して生成してください。
+[API リファレンス](https://ohmae.github.io/mmupnp-kt/api/) は `main` への push ごとに更新されます。
+ローカルで生成する場合は以下を実行してください。
 
 ```sh
 ./gradlew dokkaGeneratePublicationHtml
 ```
 
-生成先: `docs/dokka/html/index.html`
+生成先: `build/dokka/html/index.html`
 
 ## 開発方針
 

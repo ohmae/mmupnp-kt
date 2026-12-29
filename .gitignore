@@ -48,7 +48,6 @@ local.properties
 /gradle/libs.versions.updates.toml
 ehthumbs.db
 Thumbs.db
-/docs/dokka
 
 # ローカルの認証情報・署名鍵
 .env

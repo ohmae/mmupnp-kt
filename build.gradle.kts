@@ -19,10 +19,6 @@ dependencies {
     kover(projects.mmupnpCore)
 }
 
-dokka {
-    basePublicationsDirectory.set(File(projectDir, "docs/dokka"))
-}
-
 versionCatalogUpdate {
     versionSelector(VersionSelectors.STABLE)
 }

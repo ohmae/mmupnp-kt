@@ -1,0 +1,48 @@
+name: Publish API reference
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew dokkaGeneratePublicationHtml
+      - name: Assemble site
+        run: |
+          test -s build/dokka/html/index.html
+          mkdir -p build/site
+          cp -R build/dokka/html build/site/api
+          echo '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=./api/"><title>mmupnp-kt</title><a href="./api/">API リファレンス</a>' > build/site/index.html
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: build/site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}api/
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

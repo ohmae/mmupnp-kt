@@ -3,8 +3,7 @@
 本書は、`:mmupnp-core`（`net.mm2d.mmupnp:mmupnp-core`）を使って UPnP の ControlPoint および
 DeviceHost を実装するための基本的な手順と注意点をまとめます。
 
-公開 API の詳細なリファレンス（Dokka HTML）は Git 管理対象外のため、ローカルで
-`./gradlew dokkaGeneratePublicationHtml` を実行し、`docs/dokka/html/index.html` から参照してください。
+公開 API の詳細は [API リファレンス](https://ohmae.github.io/mmupnp-kt/api/) を参照してください。
 
 ## 1. 動作環境と導入
 
