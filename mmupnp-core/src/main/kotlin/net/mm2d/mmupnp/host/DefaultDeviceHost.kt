@@ -777,32 +777,50 @@ internal class DefaultDeviceHost(
         val actualTimeout = resolveSubscriptionTimeout(request.headers["TIMEOUT"])
 
         if (!sidHeader.isNullOrEmpty()) {
-            // 購読更新（SUBSCRIBE with SID）
-            val renewed = synchronized(stateLock) {
-                evictExpiredSubscriptionsLocked()
-                val existing = subscriptionsBySid[sidHeader]
-                if (existing == null || existing.serviceId != service.definition.serviceId) {
-                    false
-                } else {
-                    existing.expiresAt = timeSource.markNow() + actualTimeout
-                    true
-                }
-            }
-            if (!renewed) {
-                return HttpServer.simpleErrorResponse(412, "Precondition Failed")
-            }
-            return HttpResponse(
-                version = request.version,
-                statusCode = 200,
-                reasonPhrase = "OK",
-                headers = HttpHeaders.of(
-                    "SID" to sidHeader,
-                    "TIMEOUT" to GenaCodec.formatTimeoutHeader(actualTimeout),
-                ),
-            )
+            return renewSubscription(request, service.definition.serviceId, sidHeader, actualTimeout)
         }
+        return createSubscription(
+            request = request,
+            serviceId = service.definition.serviceId,
+            ntHeader = ntHeader,
+            callbackHeader = callbackHeader,
+            actualTimeout = actualTimeout,
+            sourceInterface = sourceInterface,
+            hostScope = hostScope,
+        )
+    }
 
-        // 新規購読（SUBSCRIBE with NT and CALLBACK）
+    private fun renewSubscription(
+        request: HttpRequest,
+        serviceId: String,
+        sid: String,
+        actualTimeout: Duration,
+    ): HttpResponse {
+        val renewed = synchronized(stateLock) {
+            evictExpiredSubscriptionsLocked()
+            val existing = subscriptionsBySid[sid]
+            if (existing == null || existing.serviceId != serviceId) {
+                false
+            } else {
+                existing.expiresAt = timeSource.markNow() + actualTimeout
+                true
+            }
+        }
+        if (!renewed) {
+            return HttpServer.simpleErrorResponse(412, "Precondition Failed")
+        }
+        return subscribeResponse(request, sid, actualTimeout)
+    }
+
+    private suspend fun createSubscription(
+        request: HttpRequest,
+        serviceId: String,
+        ntHeader: String?,
+        callbackHeader: String?,
+        actualTimeout: Duration,
+        sourceInterface: NetworkInterfaceInfo,
+        hostScope: CoroutineScope,
+    ): HttpResponse {
         if (!ntHeader.equals(GenaCodec.NT_UPNP_EVENT, ignoreCase = true)) {
             return HttpServer.simpleErrorResponse(412, "Precondition Failed")
         }
@@ -819,7 +837,6 @@ internal class DefaultDeviceHost(
             return HttpServer.simpleErrorResponse(412, "Precondition Failed")
         }
 
-        val serviceId = service.definition.serviceId
         val sid = "uuid:${UUID.randomUUID()}"
         val initialGate = CompletableDeferred<Boolean>()
 
@@ -845,27 +862,7 @@ internal class DefaultDeviceHost(
                 onBufferOverflow = BufferOverflow.DROP_OLDEST,
             )
             val deliveryJob = hostScope.launch {
-                val responseSent = withTimeoutOrNull(config.httpTotalTimeout) {
-                    initialGate.await()
-                } ?: false
-                if (!responseSent) {
-                    removeSubscriptionBySid(sid)
-                    return@launch
-                }
-                deliverNotification(
-                    sid = sid,
-                    notification = initialNotification,
-                    callbackUrls = callbackUrls,
-                    sourceInterface = sourceInterface,
-                )
-                for (notification in channel) {
-                    deliverNotification(
-                        sid = sid,
-                        notification = notification,
-                        callbackUrls = callbackUrls,
-                        sourceInterface = sourceInterface,
-                    )
-                }
+                deliverNotifications(sid, callbackUrls, sourceInterface, initialGate, initialNotification, channel)
             }
             subscriptionsBySid[sid] = ActiveSubscription(
                 sid = sid,
@@ -882,7 +879,19 @@ internal class DefaultDeviceHost(
 
         onBeforeSubscribeResponse?.invoke()
 
-        return HttpResponse(
+        return subscribeResponse(request, sid, actualTimeout) { sent ->
+            // UDA 1.1 §4.1.2: SUBSCRIBE 応答送信・TCP FIN 完了後に SEQ: 0 初期イベント配信を開始する
+            initialGate.complete(sent)
+        }
+    }
+
+    private fun subscribeResponse(
+        request: HttpRequest,
+        sid: String,
+        actualTimeout: Duration,
+        onAfterClose: ((Boolean) -> Unit)? = null,
+    ): HttpResponse =
+        HttpResponse(
             version = request.version,
             statusCode = 200,
             reasonPhrase = "OK",
@@ -890,11 +899,28 @@ internal class DefaultDeviceHost(
                 "SID" to sid,
                 "TIMEOUT" to GenaCodec.formatTimeoutHeader(actualTimeout),
             ),
-            onAfterClose = { sent ->
-                // UDA 1.1 §4.1.2: SUBSCRIBE 応答送信・TCP FIN 完了後に SEQ: 0 初期イベント配信を開始する
-                initialGate.complete(sent)
-            },
+            onAfterClose = onAfterClose,
         )
+
+    private suspend fun deliverNotifications(
+        sid: String,
+        callbackUrls: List<String>,
+        sourceInterface: NetworkInterfaceInfo,
+        initialGate: CompletableDeferred<Boolean>,
+        initialNotification: PendingNotification,
+        channel: Channel<PendingNotification>,
+    ) {
+        val responseSent = withTimeoutOrNull(config.httpTotalTimeout) {
+            initialGate.await()
+        } ?: false
+        if (!responseSent) {
+            removeSubscriptionBySid(sid)
+            return
+        }
+        deliverNotification(sid, initialNotification, callbackUrls, sourceInterface)
+        for (notification in channel) {
+            deliverNotification(sid, notification, callbackUrls, sourceInterface)
+        }
     }
 
     private fun handleUnsubscribeRequest(
