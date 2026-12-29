@@ -702,9 +702,7 @@ internal class GenaEventManager(
             val completion = CompletableDeferred<Unit>()
             var expiredEntry: PendingEntry? = null
             val sid = synchronized(lock) {
-                if (entry.ended.get() || activeSessionJob !== entry.sessionJob || !entry.sessionJob.isActive) {
-                    throw IllegalStateException("EventSubscription is no longer active")
-                }
+                checkSubscriptionActiveLocked(entry)
                 if (expectedGeneration != null && entry.renewGeneration != expectedGeneration) {
                     return@withLock null
                 }
@@ -730,16 +728,7 @@ internal class GenaEventManager(
             var invalidatedByPeer = false
             var failureCause: Throwable? = null
             try {
-                val response = httpClient.request(
-                    method = "SUBSCRIBE",
-                    url = entry.eventSubUrl,
-                    headers = HttpHeaders.of(
-                        "SID" to validSid,
-                        "TIMEOUT" to GenaCodec.formatTimeoutHeader(effectiveTimeout),
-                    ),
-                    followRedirects = false,
-                    sourceInterface = entry.sourceInterface,
-                )
+                val response = requestRenewal(entry, validSid, effectiveTimeout)
                 if (response.statusCode !in 200..299) {
                     if (response.statusCode == 412) {
                         // UDA 1.1 Table 4-5: 412 は SID がデバイス側で無効であることを示すため即時終了対象とする
@@ -753,14 +742,9 @@ internal class GenaEventManager(
                     ?: effectiveTimeout
                 val renewedAt = timeSource.markNow()
                 synchronized(lock) {
-                    entry.renewInProgress = false
-                    if (entry.renewCompletion === completion) {
-                        entry.renewCompletion = null
-                    }
-                    // 明示的な unsubscribe / stop / close による終了後に届いた成功応答では復活させない
-                    if (entry.ended.get() || activeSessionJob !== entry.sessionJob || !entry.sessionJob.isActive) {
-                        throw IllegalStateException("EventSubscription is no longer active")
-                    }
+                    clearRenewalLocked(entry, completion)
+                    // 終了後に届いた成功応答で購読を復活させない
+                    checkSubscriptionActiveLocked(entry)
                     entry.currentTimeout = actualTimeout
                     entry.lastRenewedAt = renewedAt
                     entry.expiresAt = renewedAt + actualTimeout
@@ -784,10 +768,7 @@ internal class GenaEventManager(
                         null
                     }
                     synchronized(lock) {
-                        entry.renewInProgress = false
-                        if (entry.renewCompletion === completion) {
-                            entry.renewCompletion = null
-                        }
+                        clearRenewalLocked(entry, completion)
                         if (!entry.ended.get() &&
                             (autoRenewFailure != null || invalidatedByPeer || entry.expiresAt.hasPassedNow())
                         ) {
@@ -806,6 +787,40 @@ internal class GenaEventManager(
                 completion.complete(Unit)
             }
         }
+
+    private suspend fun requestRenewal(
+        entry: PendingEntry,
+        sid: String,
+        effectiveTimeout: Duration,
+    ): HttpResponse =
+        httpClient.request(
+            method = "SUBSCRIBE",
+            url = entry.eventSubUrl,
+            headers = HttpHeaders.of(
+                "SID" to sid,
+                "TIMEOUT" to GenaCodec.formatTimeoutHeader(effectiveTimeout),
+            ),
+            followRedirects = false,
+            sourceInterface = entry.sourceInterface,
+        )
+
+    private fun checkSubscriptionActiveLocked(
+        entry: PendingEntry,
+    ) {
+        check(!entry.ended.get() && activeSessionJob === entry.sessionJob && entry.sessionJob.isActive) {
+            "EventSubscription is no longer active"
+        }
+    }
+
+    private fun clearRenewalLocked(
+        entry: PendingEntry,
+        completion: CompletableDeferred<Unit>,
+    ) {
+        entry.renewInProgress = false
+        if (entry.renewCompletion === completion) {
+            entry.renewCompletion = null
+        }
+    }
 
     private fun terminateEntry(
         entry: PendingEntry,
