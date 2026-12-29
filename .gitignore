@@ -48,6 +48,8 @@ local.properties
 /gradle/libs.versions.updates.toml
 ehthumbs.db
 Thumbs.db
+/docs/node_modules/
+/docs/.vitepress/cache/
 
 # ローカルの認証情報・署名鍵
 .env

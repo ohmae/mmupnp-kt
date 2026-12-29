@@ -51,6 +51,8 @@ DeviceHost（広告・記述配信・SOAP 応答・GENA 通知）の双方を `:
 
 ## ドキュメント
 
+[ドキュメントサイト](https://ohmae.github.io/mmupnp-kt/)
+
 - [利用ガイド](docs/guide/usage.md)
 - [旧版（ohmae/mmupnp）からの移行ガイド](docs/guide/migration-from-mmupnp.md)
 - [対応範囲](docs/support.md)

@@ -236,8 +236,8 @@ fun subscribeEvents(
   複数サービス間でアクション名が重複するケースでの曖昧さを避けるための設計です。
 - **IPv6 デュアルスタック**: 旧版 v3.1.6 では IPv4/IPv6 デュアルスタックが既定でしたが、
   `mmupnp-kt` の現行実装は IPv4 のみ対応しており、IPv6 は未対応です。IPv6 対応方針は
-  [IPv6 デュアルスタック対応検討](../design/ipv6-consideration.md) を参照してください。
+  [IPv6 デュアルスタック対応検討](https://github.com/ohmae/mmupnp-kt/blob/main/docs/design/ipv6-consideration.md) を参照してください。
 - **ネットワークインターフェースの変化への追従**: Android 等で Wi-Fi 切り替えが発生した場合は、
   アプリ側でネットワーク変化を検知し、`stop()` → `start()` で再起動してください。
 - **UPnP AV（MediaServer / MediaRenderer / DIDL-Lite）**: `:mmupnp-core` は UDA コアに責務を絞っています。
-  UPnP AV の専用抽象化は別モジュールとして検討中です（[UPnP AV モジュール検討](../design/upnp-av-consideration.md)）。
+  UPnP AV の専用抽象化は別モジュールとして検討中です（[UPnP AV モジュール検討](https://github.com/ohmae/mmupnp-kt/blob/main/docs/design/upnp-av-consideration.md)）。
