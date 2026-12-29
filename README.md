@@ -21,6 +21,19 @@ DeviceHost（広告・記述配信・SOAP 応答・GENA 通知）の双方を `:
 
 通信には IPv4 と平文 HTTP を使用します。信頼できる LAN 内で利用してください。
 
+## 導入
+
+Maven Central から `:mmupnp-core` を追加します。
+
+```kotlin
+dependencies {
+    implementation("net.mm2d.mmupnp:mmupnp-core:0.0.1")
+}
+```
+
+Android で利用する場合は、マニフェスト権限や `WifiManager.MulticastLock` の設定が必要です。
+詳細は [利用ガイド](docs/guide/usage.md) を参照してください。
+
 ## ソースから試す
 
 ビルドには JDK 25 を使用します。リポジトリのルートで次のコマンドを実行すると、

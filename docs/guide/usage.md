@@ -11,16 +11,15 @@ DeviceHost を実装するための基本的な手順と注意点をまとめま
 
 ### Gradle 依存関係
 
-`:mmupnp-core` は `kotlinx-coroutines-core` を `api` 依存として公開しているため、
+`:mmupnp-core` は Maven Central から導入できます。
+`kotlinx-coroutines-core` を `api` 依存として公開しているため、
 利用側が Coroutines を別途宣言していなくてもコンパイルできます。
 
 ```kotlin
 dependencies {
-    implementation("net.mm2d.mmupnp:mmupnp-core:<version>")
+    implementation("net.mm2d.mmupnp:mmupnp-core:0.0.1")
 }
 ```
-
-> 現在の開発版バージョンは `0.0.1` です。Maven Central 公開後はリリースバージョンへ置き換えてください。
 
 ## 2. ControlPoint の使い方
 
