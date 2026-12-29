@@ -671,14 +671,12 @@ internal class DefaultControlPoint(
                 udn = device.udn,
                 minValidSequence = fetchSequence,
             )
-            val snapshot = trackedDevices.values.map { it.device }.toImmutableList()
             val event = if (previous == null) {
                 DiscoveryEvent.Found(device)
             } else {
                 DiscoveryEvent.Updated(device)
             }
-            _devices.value = snapshot
-            _events.tryEmit(event)
+            publishDeviceChangesLocked(listOf(event))
         }
     }
 
@@ -708,8 +706,7 @@ internal class DefaultControlPoint(
             }
             val removed = trackedDevices.remove(udn)?.device
             if (removed != null) {
-                _devices.value = trackedDevices.values.map { it.device }.toImmutableList()
-                _events.tryEmit(DiscoveryEvent.Lost(removed))
+                publishDeviceChangesLocked(listOf(DiscoveryEvent.Lost(removed)))
             }
         }
         onAfterByebyeHandled?.invoke(udn)
@@ -754,21 +751,26 @@ internal class DefaultControlPoint(
             if (activeSessionJob !== sessionJob) {
                 return
             }
-            val expiredDevices = mutableListOf<Device>()
+            val events = mutableListOf<DiscoveryEvent.Lost>()
             val iterator = trackedDevices.entries.iterator()
             while (iterator.hasNext()) {
                 val entry = iterator.next()
                 if (entry.value.expiresAt.hasPassedNow()) {
-                    expiredDevices.add(entry.value.device)
+                    events.add(DiscoveryEvent.Lost(entry.value.device))
                     iterator.remove()
                 }
             }
-            if (expiredDevices.isNotEmpty()) {
-                _devices.value = trackedDevices.values.map { it.device }.toImmutableList()
-                for (device in expiredDevices) {
-                    _events.tryEmit(DiscoveryEvent.Lost(device))
-                }
-            }
+            publishDeviceChangesLocked(events)
+        }
+    }
+
+    private fun publishDeviceChangesLocked(
+        events: List<DiscoveryEvent>,
+    ) {
+        if (events.isEmpty()) return
+        _devices.value = trackedDevices.values.map { it.device }.toImmutableList()
+        for (event in events) {
+            _events.tryEmit(event)
         }
     }
 
