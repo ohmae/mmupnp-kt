@@ -121,7 +121,12 @@ internal class DefaultDeviceHost(
         var nextSeq: Long,
         val deliveryChannel: Channel<PendingNotification>,
         val deliveryJob: Job,
-    )
+    ) {
+        fun stopDelivery() {
+            deliveryChannel.close()
+            deliveryJob.cancel()
+        }
+    }
 
     private val lifecycleMutex: Mutex = Mutex()
     private val resourceLock: Any = Any()
@@ -471,8 +476,7 @@ internal class DefaultDeviceHost(
             copy
         }
         for (sub in toClose) {
-            sub.deliveryChannel.close()
-            sub.deliveryJob.cancel()
+            sub.stopDelivery()
         }
     }
 
@@ -482,8 +486,7 @@ internal class DefaultDeviceHost(
         while (iterator.hasNext()) {
             val entry = iterator.next()
             if (entry.value.expiresAt.hasPassedNow()) {
-                entry.value.deliveryChannel.close()
-                entry.value.deliveryJob.cancel()
+                entry.value.stopDelivery()
                 iterator.remove()
                 removedAny = true
             }
@@ -914,7 +917,10 @@ internal class DefaultDeviceHost(
             initialGate.await()
         } ?: false
         if (!responseSent) {
-            removeSubscriptionBySid(sid)
+            // 配信ジョブ自身がここで終了するため、ジョブのキャンセルは不要
+            synchronized(stateLock) {
+                removeSubscriptionLocked(sid)
+            }?.deliveryChannel?.close()
             return
         }
         deliverNotification(sid, initialNotification, callbackUrls, sourceInterface)
@@ -945,14 +951,11 @@ internal class DefaultDeviceHost(
             if (existing == null || existing.serviceId != service.definition.serviceId) {
                 null
             } else {
-                subscriptionsBySid.remove(sidHeader)
-                _subscriptionCount.value = subscriptionsBySid.size
-                existing
+                removeSubscriptionLocked(sidHeader)
             }
         } ?: return HttpServer.simpleErrorResponse(412, "Precondition Failed")
 
-        removed.deliveryChannel.close()
-        removed.deliveryJob.cancel()
+        removed.stopDelivery()
         return HttpResponse(
             version = request.version,
             statusCode = 200,
@@ -961,17 +964,12 @@ internal class DefaultDeviceHost(
         )
     }
 
-    private fun removeSubscriptionBySid(
+    private fun removeSubscriptionLocked(
         sid: String,
-    ) {
-        val removed = synchronized(stateLock) {
-            val existing = subscriptionsBySid.remove(sid)
-            if (existing != null) {
-                _subscriptionCount.value = subscriptionsBySid.size
-            }
-            existing
-        }
-        removed?.deliveryChannel?.close()
+    ): ActiveSubscription? {
+        val removed = subscriptionsBySid.remove(sid) ?: return null
+        _subscriptionCount.value = subscriptionsBySid.size
+        return removed
     }
 
     private suspend fun deliverNotification(
