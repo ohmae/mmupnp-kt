@@ -18,6 +18,7 @@ package net.mm2d.mmupnp.internal.soap
 
 import net.mm2d.mmupnp.Action
 import net.mm2d.mmupnp.ActionResult
+import net.mm2d.mmupnp.Argument
 import net.mm2d.mmupnp.ArgumentDirection
 import net.mm2d.mmupnp.UpnpError
 import net.mm2d.mmupnp.internal.http.HttpHeaders
@@ -430,41 +431,33 @@ internal object SoapCodec {
         arguments: Map<String, String>,
         actionDefinition: Action?,
     ): List<Pair<String, String>> {
-        if (actionDefinition == null) {
-            return arguments.entries.map { it.key to it.value }
-        }
-        val ordered = mutableListOf<Pair<String, String>>()
-        val included = mutableSetOf<String>()
-        for (arg in actionDefinition.arguments) {
-            if (arg.direction == ArgumentDirection.IN) {
-                val value = arguments[arg.name]
-                if (value != null) {
-                    ordered.add(arg.name to value)
-                    included.add(arg.name)
-                }
-            }
-        }
-        for ([name, value] in arguments) {
-            if (name !in included) {
-                ordered.add(name to value)
-            }
-        }
-        return ordered
+        val inputs = actionDefinition?.arguments?.filter { it.direction == ArgumentDirection.IN }
+        return orderArguments(arguments, inputs, missingValue = null)
     }
 
     private fun orderOutputArguments(
         arguments: Map<String, String>,
         actionDefinition: Action?,
     ): List<Pair<String, String>> {
-        if (actionDefinition == null) {
+        val outputs = actionDefinition?.arguments
+            ?.filter { it.direction == ArgumentDirection.OUT }
+            ?.sortedByDescending { it.isReturnValue }
+        return orderArguments(arguments, outputs, missingValue = "")
+    }
+
+    private fun orderArguments(
+        arguments: Map<String, String>,
+        definitions: List<Argument>?,
+        missingValue: String?,
+    ): List<Pair<String, String>> {
+        if (definitions == null) {
             return arguments.entries.map { it.key to it.value }
         }
-        val outArgs = actionDefinition.arguments.filter { it.direction == ArgumentDirection.OUT }
-        val retvalFirst = outArgs.filter { it.isReturnValue } + outArgs.filterNot { it.isReturnValue }
         val ordered = mutableListOf<Pair<String, String>>()
         val included = mutableSetOf<String>()
-        for (arg in retvalFirst) {
-            ordered.add(arg.name to (arguments[arg.name] ?: ""))
+        for (arg in definitions) {
+            val value = arguments[arg.name] ?: missingValue ?: continue
+            ordered.add(arg.name to value)
             included.add(arg.name)
         }
         for ([name, value] in arguments) {
