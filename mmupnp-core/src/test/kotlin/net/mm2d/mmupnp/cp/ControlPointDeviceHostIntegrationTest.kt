@@ -1227,6 +1227,20 @@ class ControlPointDeviceHostIntegrationTest {
 
     @Test
     fun `ControlPoint 新取得の登録後に新しい記述が期限切れになっても旧取得で再登録やFoundが起きない`(): Unit =
+        verifyFetchRace()
+
+    @Test
+    fun `ControlPoint 同じLOCATIONで取得中にCONFIGIDが変わると再取得し同一世代の重複は期限だけ更新する`(): Unit =
+        verifyFetchRace(oldBootId = 2, oldConfigId = 1)
+
+    @Test
+    fun `ControlPoint 同じLOCATIONで取得中にBOOTIDが変わると再取得し同一世代の重複は期限だけ更新する`(): Unit =
+        verifyFetchRace(oldBootId = 1, oldConfigId = 2)
+
+    private fun verifyFetchRace(
+        oldBootId: Int? = null,
+        oldConfigId: Int = 1,
+    ): Unit =
         runBlocking {
             val loopback = NetworkInterface.getByInetAddress(InetAddress.getLoopbackAddress())
             val testMulticastPort = 19202
@@ -1242,6 +1256,8 @@ class ControlPointDeviceHostIntegrationTest {
             val secondCompletedFetch = CompletableDeferred<Unit>()
             val byebyeBHandled = CompletableDeferred<Unit>()
 
+            val refreshCheck = timeSource.markNow() + 11.seconds
+            val sweepAfterRefresh = CompletableDeferred<Unit>()
             val fetchRegisterIndex = AtomicInteger(0)
             val fetchFinishCount = AtomicInteger(0)
             val currentFriendlyName = java.util.concurrent.atomic.AtomicReference("Old Device A")
@@ -1291,6 +1307,11 @@ class ControlPointDeviceHostIntegrationTest {
                 hostResolver = HostResolver.SYSTEM,
                 timeSource = timeSource,
                 expirationCheckInterval = 20.milliseconds,
+                onAfterExpirationSweep = {
+                    if (refreshCheck.hasPassedNow()) {
+                        sweepAfterRefresh.complete(Unit)
+                    }
+                },
                 onBeforeRegisterDevice = {
                     val idx = fetchRegisterIndex.incrementAndGet()
                     if (idx == 1) {
@@ -1350,45 +1371,65 @@ class ControlPointDeviceHostIntegrationTest {
                     configId = 1,
                     multicastPort = testMulticastPort,
                 )
-                val newAliveAPayload = SsdpMessage.buildNotifyAlive(
-                    location = location,
-                    nt = SsdpMessage.ROOT_DEVICE,
-                    usn = "$udnA::${SsdpMessage.ROOT_DEVICE}",
-                    maxAge = 10.seconds,
-                    server = "Test/1.0 UPnP/1.1",
-                    bootId = 2,
-                    configId = 1,
-                    multicastPort = testMulticastPort,
-                )
+                fun alive(
+                    bootId: Int = 2,
+                    configId: Int = 2,
+                ): ByteArray =
+                    SsdpMessage.buildNotifyAlive(
+                        location = location,
+                        nt = SsdpMessage.ROOT_DEVICE,
+                        usn = "$udnA::${SsdpMessage.ROOT_DEVICE}",
+                        maxAge = 10.seconds,
+                        server = "Test/1.0 UPnP/1.1",
+                        bootId = bootId,
+                        configId = configId,
+                        multicastPort = testMulticastPort,
+                    )
 
-                // 1. USN なしの機器 A の旧取得を開始し、登録直前で保留する
-                sender.sendMulticast(usnLessAlive)
+                if (oldBootId != null) {
+                    sender.sendMulticast(alive(oldBootId, oldConfigId))
+                } else {
+                    sender.sendMulticast(usnLessAlive)
+                }
                 withTimeout(5.seconds) { oldFetchPaused.await() }
+                if (oldBootId == null) {
+                    sender.sendMulticast(byebyeBPayload)
+                    withTimeout(5.seconds) { byebyeBHandled.await() }
+                }
 
-                // 2. 別機器 B の byebye で同一 LOCATION のスロットを解除させる
-                sender.sendMulticast(byebyeBPayload)
-                withTimeout(5.seconds) { byebyeBHandled.await() }
-
-                // 3. 機器 A の新取得を開始して先に登録を完了させる
                 currentFriendlyName.set("New Device A")
-                sender.sendMulticast(newAliveAPayload)
+                sender.sendMulticast(alive())
                 withTimeout(5.seconds) { newFetchPaused.await() }
+                if (oldBootId != null) {
+                    timeSource += 5.seconds
+                    sender.sendMulticast(alive())
+                    // 同じ受信経路で後続の別機器の通知まで処理されたことを確認する
+                    sender.sendMulticast(byebyeBPayload)
+                    withTimeout(5.seconds) { byebyeBHandled.await() }
+                }
 
                 releaseNewFetch.complete(Unit)
                 withTimeout(5.seconds) { firstCompletedFetch.await() }
                 assertThat(cp.findDevice(udnA)?.friendlyName).isEqualTo("New Device A")
 
-                // 4. 新しい記述が期限切れで一覧から消えるのを同期確認する
-                timeSource += 11.seconds
+                if (oldBootId != null) {
+                    timeSource += 6.seconds
+                    withTimeout(5.seconds) { sweepAfterRefresh.await() }
+                    assertThat(cp.findDevice(udnA)?.friendlyName).isEqualTo("New Device A")
+                    timeSource += 5.seconds
+                } else {
+                    timeSource += 11.seconds
+                }
                 withTimeout(5.seconds) {
                     cp.devices.first { list -> list.none { it.udn == udnA } }
                 }
                 assertThat(cp.findDevice(udnA)).isNull()
                 assertThat(cp.pendingMinValidSequenceCountForTest()).isAtLeast(1)
 
-                // 5. 旧取得を解放しても再登録や Found の再発火が起きず、不要な履歴も回収されること
+                // 旧取得を解放しても再登録や Found の再発火が起きず、不要な履歴も回収されること
                 releaseOldFetch.complete(Unit)
                 withTimeout(5.seconds) { secondCompletedFetch.await() }
+                assertThat(fetchRegisterIndex.get()).isEqualTo(2)
                 assertThat(cp.devices.value).isEmpty()
                 assertThat(cp.findDevice(udnA)).isNull()
                 assertThat(cp.pendingMinValidSequenceCountForTest()).isEqualTo(0)

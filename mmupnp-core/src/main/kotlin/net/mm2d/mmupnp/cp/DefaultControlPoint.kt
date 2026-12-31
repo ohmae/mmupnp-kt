@@ -96,6 +96,9 @@ internal class DefaultControlPoint(
         val sequence: Long,
         val location: String,
         val udn: String?,
+        val bootId: Int?,
+        val configId: Int?,
+        var expiresAt: TimeMark,
     )
 
     private val lifecycleMutex: Mutex = Mutex()
@@ -491,8 +494,13 @@ internal class DefaultControlPoint(
         val bootId = message.bootId
         val configId = message.configId
 
-        val fetch: InFlightFetch? = synchronized(stateLock) {
+        val fetch: InFlightFetch = synchronized(stateLock) {
             if (activeSessionJob !== sessionJob) {
+                return
+            }
+            val current = inFlightByLocation[location]
+            if (current != null && current.bootId == bootId && current.configId == configId) {
+                current.expiresAt = expiresAt
                 return
             }
             val existingEntry = trackedDevices.entries.firstOrNull { [_, tracked] ->
@@ -503,22 +511,20 @@ internal class DefaultControlPoint(
                 existingEntry.value.configId == configId
             ) {
                 trackedDevices[existingEntry.key] = existingEntry.value.copy(expiresAt = expiresAt)
-                null
-            } else if (location in inFlightByLocation) {
-                null
-            } else {
-                val created = InFlightFetch(
-                    sequence = ++eventSequence,
-                    location = location,
-                    udn = noticeUdn,
-                )
-                activeFetches.add(created)
-                inFlightByLocation[location] = created
-                created
+                inFlightByLocation.remove(location)
+                return
             }
-        }
-        if (fetch == null) {
-            return
+            val created = InFlightFetch(
+                sequence = ++eventSequence,
+                location = location,
+                udn = noticeUdn,
+                bootId = bootId,
+                configId = configId,
+                expiresAt = expiresAt,
+            )
+            activeFetches.add(created)
+            inFlightByLocation[location] = created
+            created
         }
 
         cpScope.launch {
@@ -529,16 +535,7 @@ internal class DefaultControlPoint(
                     interfaceInfo = interfaceInfo,
                 )
                 onBeforeRegisterDevice?.invoke()
-                registerDevice(
-                    sessionJob = sessionJob,
-                    fetchSequence = fetch.sequence,
-                    noticeUdn = noticeUdn,
-                    device = device,
-                    location = location,
-                    bootId = bootId,
-                    configId = configId,
-                    expiresAt = expiresAt,
-                )
+                registerDevice(sessionJob, fetch, device)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -643,18 +640,16 @@ internal class DefaultControlPoint(
 
     private fun registerDevice(
         sessionJob: CompletableJob,
-        fetchSequence: Long,
-        noticeUdn: String?,
+        fetch: InFlightFetch,
         device: Device,
-        location: String,
-        bootId: Int?,
-        configId: Int?,
-        expiresAt: TimeMark,
     ) {
         synchronized(stateLock) {
-            if (activeSessionJob !== sessionJob) {
+            if (activeSessionJob !== sessionJob || inFlightByLocation[fetch.location] !== fetch) {
                 return
             }
+            inFlightByLocation.remove(fetch.location)
+            val fetchSequence = fetch.sequence
+            val noticeUdn = fetch.udn
             val minValidForDevice = minValidSequenceByUdn[device.udn]
             if (minValidForDevice != null && fetchSequence < minValidForDevice) {
                 return
@@ -671,10 +666,10 @@ internal class DefaultControlPoint(
             }
             trackedDevices[device.udn] = TrackedDevice(
                 device = device,
-                location = location,
-                bootId = bootId,
-                configId = configId,
-                expiresAt = expiresAt,
+                location = fetch.location,
+                bootId = fetch.bootId,
+                configId = fetch.configId,
+                expiresAt = fetch.expiresAt,
                 registeredSequence = fetchSequence,
             )
             // 新記述の登録後に期限切れ削除されても、それより古い進行中取得が再登録しないよう下限を記録する
