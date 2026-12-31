@@ -50,7 +50,12 @@ internal sealed interface SsdpMessage {
         get() = headers["ST"]?.trim()?.takeIf { it.isNotEmpty() }
 
     val bootId: Int?
-        get() = headers["BOOTID.UPNP.ORG"]?.trim()?.toIntOrNull()
+        get() = parseBootId(headers["BOOTID.UPNP.ORG"])
+
+    fun nextBootId(): Int? {
+        val current = bootId ?: return null
+        return parseBootId(headers["NEXTBOOTID.UPNP.ORG"])?.takeIf { it > current }
+    }
 
     val configId: Int?
         get() = headers["CONFIGID.UPNP.ORG"]?.trim()?.toIntOrNull()
@@ -82,6 +87,11 @@ internal sealed interface SsdpMessage {
     ) : SsdpMessage
 
     companion object {
+        private fun parseBootId(
+            value: String?,
+        ): Int? =
+            value?.trim()?.takeIf { digits -> digits.all { it in '0'..'9' } }?.toIntOrNull()
+
         const val MULTICAST_ADDRESS_V4: String = "239.255.255.250"
         const val MULTICAST_PORT: Int = 1900
         const val ROOT_DEVICE: String = "upnp:rootdevice"

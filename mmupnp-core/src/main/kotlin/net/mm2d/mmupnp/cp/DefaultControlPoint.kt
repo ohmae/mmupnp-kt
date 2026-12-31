@@ -96,7 +96,7 @@ internal class DefaultControlPoint(
     private data class TrackedDevice(
         val device: Device,
         val advertisement: Advertisement,
-        val bootId: Int?,
+        var bootId: Int?,
         val configId: Int?,
         var expiresAt: TimeMark,
         val registeredSequence: Long,
@@ -106,7 +106,7 @@ internal class DefaultControlPoint(
         val sequence: Long,
         val advertisement: Advertisement,
         val udn: String?,
-        val bootId: Int?,
+        var bootId: Int?,
         val configId: Int?,
         var expiresAt: TimeMark,
     )
@@ -501,25 +501,36 @@ internal class DefaultControlPoint(
         val location = message.location ?: return
         val advertisement = Advertisement(location, interfaceInfo)
         val noticeUdn = message.udn
-        val maxAge = message.cacheControlMaxAge ?: DEFAULT_MAX_AGE
-        val expiresAt = timeSource.markNow() + maxAge
+        val update = message is SsdpMessage.Request && message.nts.equals(SsdpMessage.NTS_UPDATE, ignoreCase = true)
         val bootId = message.bootId
+        val effectiveBootId = if (update) message.nextBootId() ?: return else bootId
+        val maxAge = message.cacheControlMaxAge
+        val expiresAt = timeSource.markNow() + (maxAge ?: DEFAULT_MAX_AGE)
         val configId = message.configId
+
+        fun matches(
+            recordedBootId: Int?,
+            recordedConfigId: Int?,
+        ): Boolean =
+            recordedConfigId == configId && (recordedBootId == bootId || recordedBootId == effectiveBootId)
 
         val fetch: InFlightFetch = synchronized(stateLock) {
             if (activeSessionJob !== sessionJob) {
                 return
             }
             val current = inFlightByAdvertisement[advertisement]
-            if (current != null && current.bootId == bootId && current.configId == configId) {
-                current.expiresAt = expiresAt
+            // ssdp:update は次の BOOTID を即時に反映し、max-age がなければ広告期限を維持する。
+            if (current != null && matches(current.bootId, current.configId)) {
+                current.bootId = effectiveBootId
+                if (!update || maxAge != null) current.expiresAt = expiresAt
                 return
             }
             val existing = trackedDevices.values.firstNotNullOfOrNull { routes ->
                 routes[interfaceInfo]?.takeIf { it.advertisement == advertisement }
             }
-            if (existing != null && existing.bootId == bootId && existing.configId == configId) {
-                existing.expiresAt = expiresAt
+            if (existing != null && matches(existing.bootId, existing.configId)) {
+                existing.bootId = effectiveBootId
+                if (!update || maxAge != null) existing.expiresAt = expiresAt
                 inFlightByAdvertisement.remove(advertisement)
                 return
             }
@@ -527,7 +538,7 @@ internal class DefaultControlPoint(
                 sequence = ++eventSequence,
                 advertisement = advertisement,
                 udn = noticeUdn,
-                bootId = bootId,
+                bootId = effectiveBootId,
                 configId = configId,
                 expiresAt = expiresAt,
             )

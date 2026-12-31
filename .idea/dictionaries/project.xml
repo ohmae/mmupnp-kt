@@ -3,6 +3,7 @@
     <words>
       <w>ARIB</w>
       <w>Addr</w>
+      <w>BOOTID</w>
       <w>MSEARCH</w>
       <w>PROPCHANGE</w>
       <w>SCPDURL</w>

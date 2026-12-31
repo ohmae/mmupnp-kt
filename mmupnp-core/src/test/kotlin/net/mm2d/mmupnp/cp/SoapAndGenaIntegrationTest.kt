@@ -19,6 +19,7 @@ package net.mm2d.mmupnp.cp
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -28,6 +29,7 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import net.mm2d.mmupnp.Action
 import net.mm2d.mmupnp.ActionResult
 import net.mm2d.mmupnp.Argument
@@ -49,10 +51,12 @@ import net.mm2d.mmupnp.internal.http.HttpResponse
 import net.mm2d.mmupnp.internal.http.HttpServer
 import net.mm2d.mmupnp.internal.http.HttpVersion
 import net.mm2d.mmupnp.internal.net.HostResolver
+import net.mm2d.mmupnp.internal.net.NetworkInterfaces
 import net.mm2d.mmupnp.internal.net.TargetUrlValidationException
 import net.mm2d.mmupnp.internal.net.TargetUrlValidator
 import net.mm2d.mmupnp.internal.soap.SoapCodec
 import org.junit.Assert.assertThrows
+import net.mm2d.mmupnp.internal.ssdp.SsdpMessage
 import org.junit.Test
 import java.io.IOException
 import java.net.InetAddress
@@ -272,6 +276,87 @@ class SoapAndGenaIntegrationTest {
                 assertThat(validationError).isInstanceOf(TargetUrlValidationException::class.java)
             } finally {
                 cp.stop()
+                host.stop()
+            }
+        }
+
+    @Test
+    fun `ControlPoint 予告されたBOOTIDへの移行では機器と購読を維持し予告のない変更で再取得する`(): Unit =
+        runBlocking {
+            val loopback = NetworkInterface.getByInetAddress(InetAddress.getLoopbackAddress())
+            val network = NetworkInterfaces.selectIpv4Interfaces(listOf(loopback), allowLoopback = true).first()
+            val udn = "uuid:00000000-0000-0000-0000-000000000509"
+            // 実際の広告が混ざらないようにポートを分ける。
+            val host = DefaultDeviceHost(
+                device = sampleDeviceDefinition(udn),
+                config = DeviceHostConfig(interfaces = listOf(loopback), allowLoopback = true),
+                multicastPort = 19297,
+            )
+            var fetches = 0
+            val cp = DefaultControlPoint(
+                config = ControlPointConfig(interfaces = listOf(loopback), allowLoopback = true),
+                multicastPort = 19298,
+                hostResolver = HostResolver.SYSTEM,
+                onFetchStarted = { fetches++ },
+            )
+            try {
+                host.start()
+                cp.start()
+                val location = host.endpoints.value.first().descriptionUrl
+                fun notify(
+                    id: Int,
+                    nts: String,
+                    next: String? = null,
+                ) {
+                    val headers = buildList {
+                        add("LOCATION" to location)
+                        add("USN" to "$udn::upnp:rootdevice")
+                        add("NTS" to nts)
+                        add("BOOTID.UPNP.ORG" to id.toString())
+                        add("CONFIGID.UPNP.ORG" to "1")
+                        if (next != null) add("NEXTBOOTID.UPNP.ORG" to next)
+                    }
+                    cp.receiveForTest(SsdpMessage.Request("NOTIFY", HttpHeaders.fromList(headers)), network, this)
+                }
+
+                withTimeout(5.seconds) {
+                    // 記述取得が完了する前の予告も登録後の照合に使う。
+                    notify(0, SsdpMessage.NTS_ALIVE)
+                    notify(0, SsdpMessage.NTS_UPDATE, "1")
+                    val original = cp.devices.first { it.isNotEmpty() }.single()
+                    notify(1, SsdpMessage.NTS_ALIVE)
+                    val subscription = cp.subscribe(original.findServiceById(serviceId)!!, autoRenew = false)
+                    notify(1, SsdpMessage.NTS_UPDATE, "002")
+                    notify(1, SsdpMessage.NTS_UPDATE, "002")
+                    notify(2, SsdpMessage.NTS_ALIVE)
+                    notify(2, SsdpMessage.NTS_UPDATE, "3")
+                    val response = SsdpMessage.buildSearchResponse(
+                        location = location,
+                        st = SsdpMessage.ROOT_DEVICE,
+                        usn = "$udn::upnp:rootdevice",
+                        maxAge = 60.seconds,
+                        server = "Test/1.0 UPnP/1.1",
+                        bootId = 3,
+                        configId = 1,
+                    )
+                    cp.receiveForTest(checkNotNull(SsdpMessage.parse(response)), network, this@runBlocking)
+                    yield()
+                    assertThat(fetches).isEqualTo(1)
+                    assertThat(cp.devices.value.single()).isSameInstanceAs(original)
+                    assertThat(subscription.renew(requestedTimeout = 60.seconds)).isEqualTo(60.seconds)
+
+                    for (invalid in listOf(null, "bad", "-1", "+4", "2147483648", "2", "3")) {
+                        notify(3, SsdpMessage.NTS_UPDATE, invalid)
+                    }
+                    yield()
+                    assertThat(fetches).isEqualTo(1)
+                    val updated = async(start = CoroutineStart.UNDISPATCHED) { cp.events.first() }
+                    notify(4, SsdpMessage.NTS_ALIVE)
+                    assertThat(updated.await()).isInstanceOf(DiscoveryEvent.Updated::class.java)
+                    assertThat(fetches).isEqualTo(2)
+                }
+            } finally {
+                cp.close()
                 host.stop()
             }
         }
