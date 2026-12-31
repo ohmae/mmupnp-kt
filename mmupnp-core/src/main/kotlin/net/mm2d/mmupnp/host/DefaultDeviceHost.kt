@@ -68,7 +68,6 @@ import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -111,6 +110,7 @@ internal class DefaultDeviceHost(
     }
 
     private data class BoundInterface(
+        val bootId: Int,
         val httpServer: HttpServer,
         val transport: SsdpInterfaceTransport,
         val endpoint: HostedEndpoint,
@@ -148,9 +148,8 @@ internal class DefaultDeviceHost(
     private val stateLock: Any = Any()
     private val closed: AtomicBoolean = AtomicBoolean(false)
 
-    private val bootIdCounter: AtomicInteger = AtomicInteger(
-        (System.currentTimeMillis() / 1000L).toInt().coerceAtLeast(1),
-    )
+    // lifecycleMutex 内で起動ごとに採番する。
+    private var lastBootId: Int = ((System.currentTimeMillis() / 1000L) and Int.MAX_VALUE.toLong()).toInt()
     private val configId: Int = 1
     private val resolvedServices = DescriptionGenerator.resolveServices(device)
     private val servicesById: Map<String, ResolvedHostedService> =
@@ -293,6 +292,8 @@ internal class DefaultDeviceHost(
             if (parentJob != null && !parentJob.isActive) {
                 throw CancellationException("Parent coroutine job is not active")
             }
+            val bootId = if (lastBootId == Int.MAX_VALUE) 1 else lastBootId + 1
+            lastBootId = bootId
             val childJob = SupervisorJob(parentJob)
             val baseContext = config.coroutineContext.minusKey(Job)
             val hostScope = CoroutineScope(Dispatchers.Default + baseContext + childJob)
@@ -350,6 +351,7 @@ internal class DefaultDeviceHost(
                                 scope = hostScope,
                                 onMulticastMessage = { message ->
                                     handleSsdpMessage(
+                                        bootId = bootId,
                                         message = message,
                                         transport = transport,
                                         endpoint = endpoint,
@@ -359,6 +361,7 @@ internal class DefaultDeviceHost(
                             )
                             startedBindings.add(
                                 BoundInterface(
+                                    bootId = bootId,
                                     httpServer = server,
                                     transport = transport,
                                     endpoint = endpoint,
@@ -516,7 +519,6 @@ internal class DefaultDeviceHost(
     private suspend fun advertiseBindings(
         bindings: List<BoundInterface>,
     ) {
-        val bootId = bootIdCounter.get()
         for (binding in bindings) {
             for (target in advertisedTargets) {
                 val payload = SsdpMessage.buildNotifyAlive(
@@ -525,7 +527,7 @@ internal class DefaultDeviceHost(
                     usn = target.usn,
                     maxAge = config.advertisementMaxAge,
                     server = config.serverHeader,
-                    bootId = bootId,
+                    bootId = binding.bootId,
                     configId = configId,
                     multicastPort = multicastPort,
                 )
@@ -537,13 +539,12 @@ internal class DefaultDeviceHost(
     private suspend fun sendByebye(
         bindings: List<BoundInterface>,
     ) {
-        val bootId = bootIdCounter.get()
         for (binding in bindings) {
             for (target in advertisedTargets) {
                 val payload = SsdpMessage.buildNotifyByebye(
                     nt = target.nt,
                     usn = target.usn,
-                    bootId = bootId,
+                    bootId = binding.bootId,
                     configId = configId,
                     multicastPort = multicastPort,
                 )
@@ -553,6 +554,7 @@ internal class DefaultDeviceHost(
     }
 
     private fun handleSsdpMessage(
+        bootId: Int,
         message: SsdpMessage,
         transport: SsdpInterfaceTransport,
         endpoint: HostedEndpoint,
@@ -577,7 +579,6 @@ internal class DefaultDeviceHost(
         }
         val mx = message.mx ?: 1.seconds
         val maxDelayMillis = (mx.inWholeMilliseconds - 100L).coerceAtLeast(0L)
-        val bootId = bootIdCounter.get()
 
         hostScope.launch {
             if (maxDelayMillis > 0L) {

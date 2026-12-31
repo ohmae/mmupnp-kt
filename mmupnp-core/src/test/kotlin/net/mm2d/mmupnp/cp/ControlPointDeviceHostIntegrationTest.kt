@@ -59,9 +59,14 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.io.IOException
 import java.net.BindException
+import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
+import java.net.StandardProtocolFamily
+import java.net.StandardSocketOptions
+import java.nio.channels.DatagramChannel
 import java.net.ServerSocket
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicInteger
@@ -72,6 +77,53 @@ import kotlin.time.TestTimeSource
 
 @Suppress("NonAsciiCharacters", "UNCHECKED_CAST")
 class ControlPointDeviceHostIntegrationTest {
+    @Test
+    fun `DeviceHost 起動中のstartではBOOTIDを維持し停止後の再起動で増加する`() =
+        runBlocking {
+            val address = InetAddress.getByName("127.0.0.1")
+            val loopback = NetworkInterface.getByInetAddress(address)
+            val port = DatagramSocket(0).use { it.localPort }
+            val host = DefaultDeviceHost(
+                device = DeviceDefinition(
+                    udn = "uuid:00000000-0000-0000-0000-000000000107",
+                    deviceType = "urn:schemas-upnp-org:device:Basic:1",
+                    friendlyName = "Boot Test",
+                    manufacturer = "mm2d.net",
+                    modelName = "Test",
+                ),
+                config = DeviceHostConfig(interfaces = listOf(loopback), allowLoopback = true),
+                multicastPort = port,
+            )
+            fun searchBootId(): Int =
+                DatagramChannel.open(StandardProtocolFamily.INET).use { channel ->
+                    channel.setOption(StandardSocketOptions.IP_MULTICAST_IF, loopback)
+                    channel.setOption(StandardSocketOptions.IP_MULTICAST_LOOP, true)
+                    val socket = channel.socket()
+                    socket.bind(InetSocketAddress(address, 0))
+                    socket.soTimeout = 3.seconds.inWholeMilliseconds.toInt()
+                    val request = SsdpMessage.buildSearchRequest(SsdpMessage.ROOT_DEVICE, 1.seconds, "Test", port)
+                    val group = InetAddress.getByName(SsdpMessage.MULTICAST_ADDRESS_V4)
+                    socket.send(DatagramPacket(request, request.size, group, port))
+                    val response = DatagramPacket(ByteArray(2048), 2048)
+                    socket.receive(response)
+                    val message = checkNotNull(SsdpMessage.parse(response.data, response.length))
+                    checkNotNull(message.bootId)
+                }
+
+            try {
+                host.start()
+                val first = searchBootId()
+                host.start()
+                host.advertise()
+                assertThat(searchBootId()).isEqualTo(first)
+                host.stop()
+                host.start()
+                assertThat(searchBootId()).isEqualTo(if (first == Int.MAX_VALUE) 1 else first + 1)
+            } finally {
+                host.close()
+            }
+        }
+
     @Test
     fun `ControlPointとDeviceHost ループバック上で発見とDDD・SCPD取得およびbyebye消失を確認できる`() =
         runBlocking {
