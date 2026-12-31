@@ -83,18 +83,28 @@ internal class DefaultControlPoint(
     private val sendSearchPacket: suspend (SsdpInterfaceTransport, ByteArray) -> Unit =
         { transport, payload -> transport.sendMulticast(payload) },
 ) : ControlPoint {
+    private data class Route(
+        val udn: String,
+        val interfaceInfo: NetworkInterfaceInfo,
+    )
+
+    private data class Advertisement(
+        val location: String,
+        val interfaceInfo: NetworkInterfaceInfo,
+    )
+
     private data class TrackedDevice(
         val device: Device,
-        val location: String,
+        val advertisement: Advertisement,
         val bootId: Int?,
         val configId: Int?,
-        val expiresAt: TimeMark,
+        var expiresAt: TimeMark,
         val registeredSequence: Long,
     )
 
     private class InFlightFetch(
         val sequence: Long,
-        val location: String,
+        val advertisement: Advertisement,
         val udn: String?,
         val bootId: Int?,
         val configId: Int?,
@@ -108,10 +118,10 @@ internal class DefaultControlPoint(
 
     private var activeSessionJob: CompletableJob? = null
     private var eventSequence: Long = 0L
-    private val trackedDevices: LinkedHashMap<String, TrackedDevice> = linkedMapOf()
+    private val trackedDevices: LinkedHashMap<String, MutableMap<NetworkInterfaceInfo, TrackedDevice>> = linkedMapOf()
     private val activeFetches: MutableList<InFlightFetch> = mutableListOf()
-    private val inFlightByLocation: MutableMap<String, InFlightFetch> = mutableMapOf()
-    private val minValidSequenceByUdn: MutableMap<String, Long> = mutableMapOf()
+    private val inFlightByAdvertisement: MutableMap<Advertisement, InFlightFetch> = mutableMapOf()
+    private val minValidSequenceByRoute: MutableMap<Route, Long> = mutableMapOf()
 
     private val urlValidator: TargetUrlValidator = TargetUrlValidator(
         policy = config.urlValidationPolicy,
@@ -236,8 +246,8 @@ internal class DefaultControlPoint(
                         eventSequence = 0L
                         trackedDevices.clear()
                         activeFetches.clear()
-                        inFlightByLocation.clear()
-                        minValidSequenceByUdn.clear()
+                        inFlightByAdvertisement.clear()
+                        minValidSequenceByRoute.clear()
                         activeSessionJob = childJob
                         _devices.value = emptyList()
                     }
@@ -429,8 +439,8 @@ internal class DefaultControlPoint(
                 eventSequence = 0L
                 trackedDevices.clear()
                 activeFetches.clear()
-                inFlightByLocation.clear()
-                minValidSequenceByUdn.clear()
+                inFlightByAdvertisement.clear()
+                minValidSequenceByRoute.clear()
                 _devices.value = emptyList()
             }
             _isRunning.value = false
@@ -473,6 +483,7 @@ internal class DefaultControlPoint(
                     )
 
                     SsdpMessage.NTS_BYEBYE -> handleByebye(
+                        interfaceInfo = interfaceInfo,
                         sessionJob = sessionJob,
                         message = message,
                     )
@@ -488,6 +499,7 @@ internal class DefaultControlPoint(
         cpScope: CoroutineScope,
     ) {
         val location = message.location ?: return
+        val advertisement = Advertisement(location, interfaceInfo)
         val noticeUdn = message.udn
         val maxAge = message.cacheControlMaxAge ?: DEFAULT_MAX_AGE
         val expiresAt = timeSource.markNow() + maxAge
@@ -498,32 +510,29 @@ internal class DefaultControlPoint(
             if (activeSessionJob !== sessionJob) {
                 return
             }
-            val current = inFlightByLocation[location]
+            val current = inFlightByAdvertisement[advertisement]
             if (current != null && current.bootId == bootId && current.configId == configId) {
                 current.expiresAt = expiresAt
                 return
             }
-            val existingEntry = trackedDevices.entries.firstOrNull { [_, tracked] ->
-                tracked.location == location
+            val existing = trackedDevices.values.firstNotNullOfOrNull { routes ->
+                routes[interfaceInfo]?.takeIf { it.advertisement == advertisement }
             }
-            if (existingEntry != null &&
-                existingEntry.value.bootId == bootId &&
-                existingEntry.value.configId == configId
-            ) {
-                trackedDevices[existingEntry.key] = existingEntry.value.copy(expiresAt = expiresAt)
-                inFlightByLocation.remove(location)
+            if (existing != null && existing.bootId == bootId && existing.configId == configId) {
+                existing.expiresAt = expiresAt
+                inFlightByAdvertisement.remove(advertisement)
                 return
             }
             val created = InFlightFetch(
                 sequence = ++eventSequence,
-                location = location,
+                advertisement = advertisement,
                 udn = noticeUdn,
                 bootId = bootId,
                 configId = configId,
                 expiresAt = expiresAt,
             )
             activeFetches.add(created)
-            inFlightByLocation[location] = created
+            inFlightByAdvertisement[advertisement] = created
             created
         }
 
@@ -544,8 +553,8 @@ internal class DefaultControlPoint(
                 synchronized(stateLock) {
                     if (activeSessionJob === sessionJob) {
                         activeFetches.remove(fetch)
-                        if (inFlightByLocation[location] === fetch) {
-                            inFlightByLocation.remove(location)
+                        if (inFlightByAdvertisement[advertisement] === fetch) {
+                            inFlightByAdvertisement.remove(advertisement)
                         }
                         pruneMinValidSequenceLocked()
                     }
@@ -644,29 +653,33 @@ internal class DefaultControlPoint(
         device: Device,
     ) {
         synchronized(stateLock) {
-            if (activeSessionJob !== sessionJob || inFlightByLocation[fetch.location] !== fetch) {
+            if (activeSessionJob !== sessionJob || inFlightByAdvertisement[fetch.advertisement] !== fetch) {
                 return
             }
-            inFlightByLocation.remove(fetch.location)
+            inFlightByAdvertisement.remove(fetch.advertisement)
             val fetchSequence = fetch.sequence
             val noticeUdn = fetch.udn
-            val minValidForDevice = minValidSequenceByUdn[device.udn]
+            val interfaceInfo = fetch.advertisement.interfaceInfo
+            val route = Route(device.udn, interfaceInfo)
+            val minValidForDevice = minValidSequenceByRoute[route]
             if (minValidForDevice != null && fetchSequence < minValidForDevice) {
                 return
             }
             if (noticeUdn != null && noticeUdn != device.udn) {
-                val minValidForNotice = minValidSequenceByUdn[noticeUdn]
+                val minValidForNotice = minValidSequenceByRoute[Route(noticeUdn, interfaceInfo)]
                 if (minValidForNotice != null && fetchSequence < minValidForNotice) {
                     return
                 }
             }
-            val previous = trackedDevices[device.udn]
+            val routes = trackedDevices.getOrPut(device.udn) { mutableMapOf() }
+            val previous = routes[interfaceInfo]
             if (previous != null && fetchSequence < previous.registeredSequence) {
                 return
             }
-            trackedDevices[device.udn] = TrackedDevice(
+            val published = routes.selectRoute()
+            routes[interfaceInfo] = TrackedDevice(
                 device = device,
-                location = fetch.location,
+                advertisement = fetch.advertisement,
                 bootId = fetch.bootId,
                 configId = fetch.configId,
                 expiresAt = fetch.expiresAt,
@@ -674,10 +687,13 @@ internal class DefaultControlPoint(
             )
             // 新記述の登録後に期限切れ削除されても、それより古い進行中取得が再登録しないよう下限を記録する
             recordMinValidSequenceLocked(
-                udn = device.udn,
+                route = route,
                 minValidSequence = fetchSequence,
             )
-            val event = if (previous == null) {
+            if (published != null && published.registeredSequence > fetchSequence) {
+                return
+            }
+            val event = if (published == null) {
                 DiscoveryEvent.Found(device)
             } else {
                 DiscoveryEvent.Updated(device)
@@ -687,6 +703,7 @@ internal class DefaultControlPoint(
     }
 
     private fun handleByebye(
+        interfaceInfo: NetworkInterfaceInfo,
         sessionJob: CompletableJob,
         message: SsdpMessage,
     ) {
@@ -698,34 +715,38 @@ internal class DefaultControlPoint(
             val byebyeSeq = ++eventSequence
             // 進行中の旧取得が存在する場合に限り、その判定に必要な期間だけ下限シーケンスを保持する
             recordMinValidSequenceLocked(
-                udn = udn,
+                route = Route(udn, interfaceInfo),
                 minValidSequence = byebyeSeq,
             )
             // 該当 UDN または USN 欠落（udn == null）の旧取得が同一 LOCATION の新規発見を塞がないよう解除する
-            val inFlightIterator = inFlightByLocation.entries.iterator()
+            val inFlightIterator = inFlightByAdvertisement.entries.iterator()
             while (inFlightIterator.hasNext()) {
                 val entry = inFlightIterator.next()
                 val existing = entry.value
-                if (existing.sequence < byebyeSeq && (existing.udn == udn || existing.udn == null)) {
+                if (existing.advertisement.interfaceInfo == interfaceInfo &&
+                    (existing.udn == udn || existing.udn == null)
+                ) {
                     inFlightIterator.remove()
                 }
             }
-            val removed = trackedDevices.remove(udn)?.device
-            if (removed != null) {
-                publishDeviceChangesLocked(listOf(DiscoveryEvent.Lost(removed)))
+            removeRoutesLocked(udn, interfaceInfo)?.let {
+                publishDeviceChangesLocked(listOf(it))
             }
         }
         onAfterByebyeHandled?.invoke(udn)
     }
 
     private fun recordMinValidSequenceLocked(
-        udn: String,
+        route: Route,
         minValidSequence: Long,
     ) {
-        if (activeFetches.any { it.sequence < minValidSequence }) {
-            val current = minValidSequenceByUdn[udn]
+        val hasOlderFetch = activeFetches.any {
+            it.advertisement.interfaceInfo == route.interfaceInfo && it.sequence < minValidSequence
+        }
+        if (hasOlderFetch) {
+            val current = minValidSequenceByRoute[route]
             if (current == null || minValidSequence > current) {
-                minValidSequenceByUdn[udn] = minValidSequence
+                minValidSequenceByRoute[route] = minValidSequence
             }
         }
     }
@@ -733,10 +754,10 @@ internal class DefaultControlPoint(
     private fun pruneMinValidSequenceLocked() {
         val minActiveSequence = activeFetches.minOfOrNull { it.sequence }
         if (minActiveSequence == null) {
-            minValidSequenceByUdn.clear()
+            minValidSequenceByRoute.clear()
             return
         }
-        val iterator = minValidSequenceByUdn.entries.iterator()
+        val iterator = minValidSequenceByRoute.entries.iterator()
         while (iterator.hasNext()) {
             if (iterator.next().value <= minActiveSequence) {
                 iterator.remove()
@@ -744,8 +765,17 @@ internal class DefaultControlPoint(
         }
     }
 
+    internal fun receiveForTest(
+        message: SsdpMessage,
+        interfaceInfo: NetworkInterfaceInfo,
+        scope: CoroutineScope,
+    ) {
+        val session = synchronized(stateLock) { checkNotNull(activeSessionJob) }
+        handleSsdpMessage(session, message, interfaceInfo, scope)
+    }
+
     internal fun pendingMinValidSequenceCountForTest(): Int =
-        synchronized(stateLock) { minValidSequenceByUdn.size }
+        synchronized(stateLock) { minValidSequenceByRoute.size }
 
     internal fun activeSubscriptionCountForTest(): Int =
         genaEventManager.activeSubscriptionCountForTest()
@@ -757,24 +787,40 @@ internal class DefaultControlPoint(
             if (activeSessionJob !== sessionJob) {
                 return
             }
-            val events = mutableListOf<DiscoveryEvent.Lost>()
-            val iterator = trackedDevices.entries.iterator()
-            while (iterator.hasNext()) {
-                val entry = iterator.next()
-                if (entry.value.expiresAt.hasPassedNow()) {
-                    events.add(DiscoveryEvent.Lost(entry.value.device))
-                    iterator.remove()
-                }
-            }
+            val events = trackedDevices.keys.toList().mapNotNull { removeRoutesLocked(it) }
             publishDeviceChangesLocked(events)
         }
     }
+
+    private fun removeRoutesLocked(
+        udn: String,
+        withdrawnInterface: NetworkInterfaceInfo? = null,
+    ): DiscoveryEvent? {
+        val routes = trackedDevices[udn] ?: return null
+        val published = routes.selectRoute() ?: return null
+        // 定期チェック前に撤回を受けても、期限切れの経路に切り替えない。
+        val removed = routes.entries.removeAll { (network, tracked) ->
+            network == withdrawnInterface || tracked.expiresAt.hasPassedNow()
+        }
+        if (!removed) return null
+        val remaining = routes.selectRoute()
+        if (remaining === published) return null
+        if (remaining == null) {
+            trackedDevices.remove(udn)
+            return DiscoveryEvent.Lost(published.device)
+        }
+        return DiscoveryEvent.Updated(remaining.device)
+    }
+
+    // HTTP の完了順にかかわらず、最後に取得を開始した有効な経路を公開する。
+    private fun Map<NetworkInterfaceInfo, TrackedDevice>.selectRoute(): TrackedDevice? =
+        values.maxByOrNull { it.registeredSequence }
 
     private fun publishDeviceChangesLocked(
         events: List<DiscoveryEvent>,
     ) {
         if (events.isEmpty()) return
-        _devices.value = trackedDevices.values.map { it.device }.toImmutableList()
+        _devices.value = trackedDevices.values.map { it.selectRoute()!!.device }.toImmutableList()
         for (event in events) {
             _events.tryEmit(event)
         }

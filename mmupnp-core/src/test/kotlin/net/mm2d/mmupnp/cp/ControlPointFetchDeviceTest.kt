@@ -17,8 +17,11 @@
 package net.mm2d.mmupnp.cp
 
 import com.google.common.truth.Truth.assertThat
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -29,6 +32,9 @@ import net.mm2d.mmupnp.internal.http.HttpResponse
 import net.mm2d.mmupnp.internal.http.HttpServer
 import net.mm2d.mmupnp.internal.http.HttpVersion
 import net.mm2d.mmupnp.internal.net.HostResolver
+import net.mm2d.mmupnp.internal.net.NetworkInterfaceInfo
+import net.mm2d.mmupnp.internal.net.NetworkInterfaces
+import net.mm2d.mmupnp.internal.ssdp.SsdpMessage
 import org.junit.Test
 import java.io.IOException
 import java.net.InetAddress
@@ -37,6 +43,7 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TestTimeSource
 import kotlin.time.TimeSource
 
 @Suppress("NonAsciiCharacters")
@@ -338,6 +345,112 @@ class ControlPointFetchDeviceTest {
                 assertThat(result.exceptionOrNull()).isInstanceOf(TimeoutCancellationException::class.java)
                 assertThat(elapsed).isLessThan(3.seconds)
             } finally {
+                cp.close()
+                server.stop()
+            }
+        }
+
+    @Test
+    fun `devices 一方のbyebyeで残る経路に切り替え最後の撤回時だけLostを通知する`() {
+        verifyRouteRemoval(expire = false)
+    }
+
+    @Test
+    fun `devices 同一LOCATIONでも経路ごとに期限を管理し最後の期限切れ時だけLostを通知する`() {
+        verifyRouteRemoval(expire = true)
+    }
+
+    @Test
+    fun `devices byebye受信時に残る経路がすでに期限切れなら直ちにLostを通知する`() {
+        verifyRouteRemoval(expire = false, expireBackup = true)
+    }
+
+    private fun verifyRouteRemoval(
+        expire: Boolean,
+        expireBackup: Boolean = false,
+    ): Unit =
+        runBlocking {
+            val loopback = NetworkInterface.getByInetAddress(InetAddress.getLoopbackAddress())
+            val first = NetworkInterfaces.selectIpv4Interfaces(listOf(loopback), allowLoopback = true).first()
+            // 同じループバック上で受信元インターフェースを区別する。
+            val second = first.copy(prefixLength = if (first.prefixLength.toInt() == 32) 8 else 32)
+            val server = createTestServer { request ->
+                if (request.target.startsWith("/scpd/")) {
+                    xmlResponse(SAMPLE_SCPD_XML)
+                } else {
+                    xmlResponse(SAMPLE_DDD_XML)
+                }
+            }
+            val clock = TestTimeSource()
+            val cp = DefaultControlPoint(
+                config = ControlPointConfig(interfaces = listOf(loopback), allowLoopback = true),
+                multicastPort = 19235,
+                hostResolver = HostResolver.SYSTEM,
+                timeSource = clock,
+                expirationCheckInterval = if (expire) 20.milliseconds else 1.seconds,
+            )
+            val events = Channel<DiscoveryEvent>(Channel.UNLIMITED)
+            val collector = launch(start = CoroutineStart.UNDISPATCHED) { cp.events.collect { events.send(it) } }
+            val usn = "$ROOT_UDN::${SsdpMessage.ROOT_DEVICE}"
+            fun receive(
+                network: NetworkInterfaceInfo,
+                payload: ByteArray,
+            ) {
+                cp.receiveForTest(checkNotNull(SsdpMessage.parse(payload)), network, this)
+            }
+
+            fun alive(
+                location: String,
+                age: Int,
+            ): ByteArray =
+                SsdpMessage.buildNotifyAlive(
+                    location = location,
+                    nt = SsdpMessage.ROOT_DEVICE,
+                    usn = usn,
+                    maxAge = age.seconds,
+                    server = "Test/1.0 UPnP/1.1",
+                    bootId = 1,
+                    configId = 1,
+                    multicastPort = 19235,
+                )
+
+            val byebye = SsdpMessage.buildNotifyByebye(
+                nt = SsdpMessage.ROOT_DEVICE,
+                usn = usn,
+                bootId = 1,
+                configId = 1,
+                multicastPort = 19235,
+            )
+            try {
+                server.start(this)
+                cp.start()
+                withTimeout(5.seconds) {
+                    val location = "http://127.0.0.1:${server.localPort}/first.xml"
+                    val other = if (expire) location else "http://127.0.0.1:${server.localPort}/second.xml"
+                    receive(first, alive(location, if (expireBackup) 5 else 60))
+                    val original = events.receive() as DiscoveryEvent.Found
+                    receive(second, alive(other, 10))
+                    assertThat((events.receive() as DiscoveryEvent.Updated).device.location).isEqualTo(other)
+                    assertThat(cp.devices.value).hasSize(1)
+
+                    if (expireBackup) {
+                        clock += 6.seconds
+                        receive(second, byebye)
+                        assertThat(events.receive()).isInstanceOf(DiscoveryEvent.Lost::class.java)
+                        assertThat(cp.devices.value).isEmpty()
+                        return@withTimeout
+                    }
+                    if (expire) clock += 11.seconds else receive(second, byebye)
+                    assertThat((events.receive() as DiscoveryEvent.Updated).device).isSameInstanceAs(original.device)
+                    assertThat(cp.devices.value).containsExactly(original.device)
+
+                    if (expire) clock += 50.seconds else receive(first, byebye)
+                    assertThat(events.receive()).isEqualTo(DiscoveryEvent.Lost(original.device))
+                    assertThat(cp.devices.value).isEmpty()
+                }
+            } finally {
+                collector.cancel()
+                cp.stop()
                 cp.close()
                 server.stop()
             }
