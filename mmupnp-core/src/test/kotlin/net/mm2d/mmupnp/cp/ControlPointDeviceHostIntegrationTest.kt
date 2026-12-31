@@ -439,8 +439,11 @@ class ControlPointDeviceHostIntegrationTest {
             override suspend fun sendSearch(
                 target: SearchTarget,
                 mx: Duration,
-            ) {
-            }
+            ): SearchDispatchResult =
+                SearchDispatchResult(
+                    attemptedCount = 0,
+                    succeededCount = 0,
+                )
 
             override suspend fun fetchDevice(
                 location: String,

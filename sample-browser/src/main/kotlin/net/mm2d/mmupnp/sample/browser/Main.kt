@@ -123,7 +123,10 @@ private fun BrowserApp() {
                                 } else {
                                     try {
                                         controlPoint.start()
-                                        controlPoint.sendSearch(SearchTarget.All)
+                                        val result = controlPoint.sendSearch(SearchTarget.All)
+                                        if (!result.hasSucceeded) {
+                                            statusError = "M-SEARCH の送信にすべて失敗しました"
+                                        }
                                     } catch (e: Exception) {
                                         statusError = e.message ?: e::class.simpleName
                                     }
@@ -138,7 +141,10 @@ private fun BrowserApp() {
                             scope.launch {
                                 statusError = null
                                 try {
-                                    controlPoint.sendSearch(SearchTarget.All)
+                                    val result = controlPoint.sendSearch(SearchTarget.All)
+                                    if (!result.hasSucceeded) {
+                                        statusError = "M-SEARCH の送信にすべて失敗しました"
+                                    }
                                 } catch (e: Exception) {
                                     statusError = e.message ?: e::class.simpleName
                                 }

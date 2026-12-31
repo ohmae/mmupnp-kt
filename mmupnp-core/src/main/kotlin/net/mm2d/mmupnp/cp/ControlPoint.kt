@@ -99,21 +99,25 @@ public interface ControlPoint : AutoCloseable {
     public suspend fun stop()
 
     /**
-     * 稼働中の各インターフェースから SSDP `M-SEARCH` パケットの送信を試みて復帰する。
+     * 稼働中の各 IPv4 送信トランスポートから SSDP `M-SEARCH` パケットの送信を試み、送信試行の結果を返す。
      *
-     * UDP によるベストエフォート送信であり、正常復帰は送信試行の完了のみを示す
-     * （各インターフェースでの送信成功や機器への到達は保証しない）。また、[mx] の時間だけ
-     * 応答を待機したりデバイス一覧を返したりしない。機器からの応答は非同期に処理され、
+     * UDP によるベストエフォート送信であり、送信成功はローカルソケットに対する送信処理の完了のみを示す
+     * （機器への到達や応答の有無は保証しない）。一部の送信試行で [IOException] が発生しても
+     * 残りのトランスポートへの送信を継続し、試行結果の集計を [SearchDispatchResult] として返す。
+     * すべての送信試行に失敗したかどうかは [SearchDispatchResult.hasSucceeded] で判別できる。
+     *
+     * また、[mx] の時間だけ応答を待機したりデバイス一覧を返したりしない。機器からの応答は非同期に処理され、
      * [devices] および [events] へ反映される。
      *
      * @param target 検索対象（既定は [SearchTarget.All]）
      * @param mx 機器側に応答の最大ランダム遅延時間として通知する `MX` 値（1〜5 秒へ正規化される）
+     * @return 送信試行結果の集計
      * @throws IllegalStateException 未起動または停止中（[isRunning] が `false`）の状態で呼び出した場合
      */
     public suspend fun sendSearch(
         target: SearchTarget = SearchTarget.All,
         mx: Duration = 3.seconds,
-    )
+    ): SearchDispatchResult
 
     /**
      * 現在認識しているデバイスから、指定した UDN に一致するデバイスを検索する。

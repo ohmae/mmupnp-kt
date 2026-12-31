@@ -34,6 +34,7 @@ import java.net.SocketOption
 import java.net.StandardProtocolFamily
 import java.net.StandardSocketOptions
 import java.nio.ByteBuffer
+import java.nio.channels.ClosedChannelException
 import java.nio.channels.DatagramChannel
 import java.nio.channels.MembershipKey
 
@@ -54,6 +55,8 @@ internal class SsdpInterfaceTransport(
 
     private var multicastChannel: DatagramChannel? = null
     private var membershipKey: MembershipKey? = null
+
+    @Volatile
     private var unicastChannel: DatagramChannel? = null
     private val jobs: MutableList<Job> = mutableListOf()
 
@@ -131,7 +134,7 @@ internal class SsdpInterfaceTransport(
     fun sendMulticastNow(
         payload: ByteArray,
     ) {
-        val channel = unicastChannel ?: return
+        val channel = unicastChannel ?: throw ClosedChannelException()
         channel.send(ByteBuffer.wrap(payload), multicastTarget)
     }
 

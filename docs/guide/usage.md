@@ -3,6 +3,9 @@
 本書は、`:mmupnp-core`（`net.mm2d.mmupnp:mmupnp-core`）を使って UPnP の ControlPoint および
 DeviceHost を実装するための基本的な手順と注意点をまとめます。
 
+本書は最新のソースコードに基づいて記述しており、未リリースの変更を含む場合があります。
+特定のリリース版のドキュメントが必要な場合は、該当リリースの Git タグから参照してください。
+
 公開 API の詳細は [API リファレンス](https://ohmae.github.io/mmupnp-kt/api/) を参照してください。
 
 ## 1. 動作環境と導入
@@ -29,7 +32,7 @@ dependencies {
 ### 2.1 生成・起動・探索
 
 `ControlPoint()` でインスタンスを生成し、`start()` で SSDP の送受信を開始します。
-`sendSearch()` は UDP マルチキャストで `M-SEARCH` を送信してすぐに復帰し、
+`sendSearch()` は UDP マルチキャストで `M-SEARCH` を送信して送信試行結果（`SearchDispatchResult`）を返し、
 発見されたデバイスは `devices`（現在状態の正本）および `events`（差分通知）へ非同期に反映されます。
 
 ```kotlin
@@ -55,7 +58,10 @@ suspend fun discoverDevices() = coroutineScope {
 
     try {
         controlPoint.start()
-        controlPoint.sendSearch(target = SearchTarget.RootDevice, mx = 3.seconds)
+        val result = controlPoint.sendSearch(target = SearchTarget.RootDevice, mx = 3.seconds)
+        if (!result.hasSucceeded) {
+            println("M-SEARCH の送信にすべて失敗しました")
+        }
         delay(5.seconds)
 
         val currentDevices = controlPoint.devices.value

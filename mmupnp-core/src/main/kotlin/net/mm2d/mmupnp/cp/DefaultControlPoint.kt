@@ -48,7 +48,6 @@ import net.mm2d.mmupnp.internal.net.HostResolver
 import net.mm2d.mmupnp.internal.net.NetworkInterfaceInfo
 import net.mm2d.mmupnp.internal.net.NetworkInterfaces
 import net.mm2d.mmupnp.internal.net.TargetUrlValidator
-import net.mm2d.mmupnp.internal.net.ignoreIoException
 import net.mm2d.mmupnp.internal.soap.SoapCodec
 import net.mm2d.mmupnp.internal.ssdp.SsdpInterfaceTransport
 import net.mm2d.mmupnp.internal.ssdp.SsdpMessage
@@ -81,6 +80,8 @@ internal class DefaultControlPoint(
     private val onAutoRenewSkippedStaleGeneration: (() -> Unit)? = null,
     private val onNotifyWaitingForRenew: (() -> Unit)? = null,
     private val onAfterExpirationSweep: (() -> Unit)? = null,
+    private val sendSearchPacket: suspend (SsdpInterfaceTransport, ByteArray) -> Unit =
+        { transport, payload -> transport.sendMulticast(payload) },
 ) : ControlPoint {
     private data class TrackedDevice(
         val device: Device,
@@ -270,7 +271,7 @@ internal class DefaultControlPoint(
     override suspend fun sendSearch(
         target: SearchTarget,
         mx: Duration,
-    ) {
+    ): SearchDispatchResult {
         val snapshot = synchronized(resourceLock) {
             if (!_isRunning.value || closed.get()) {
                 throw IllegalStateException("ControlPoint is not running")
@@ -283,9 +284,19 @@ internal class DefaultControlPoint(
             userAgent = config.userAgent,
             multicastPort = multicastPort,
         )
+        var succeeded = 0
         for (transport in snapshot) {
-            ignoreIoException { transport.sendMulticast(payload) }
+            try {
+                sendSearchPacket(transport, payload)
+                succeeded++
+            } catch (_: IOException) {
+                // 一部の送信試行に失敗しても残りのトランスポートへ継続送信する
+            }
         }
+        return SearchDispatchResult(
+            attemptedCount = snapshot.size,
+            succeededCount = succeeded,
+        )
     }
 
     override suspend fun fetchDevice(

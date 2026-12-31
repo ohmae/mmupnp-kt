@@ -389,6 +389,21 @@ public final class net/mm2d/mmupnp/cp/EventSubscription$DefaultImpls {
 	public static synthetic fun renew-UqaQ4Hc$default (Lnet/mm2d/mmupnp/cp/EventSubscription;JLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 }
 
+public final class net/mm2d/mmupnp/cp/SearchDispatchResult {
+	public fun <init> (II)V
+	public final fun component1 ()I
+	public final fun component2 ()I
+	public final fun copy (II)Lnet/mm2d/mmupnp/cp/SearchDispatchResult;
+	public static synthetic fun copy$default (Lnet/mm2d/mmupnp/cp/SearchDispatchResult;IIILjava/lang/Object;)Lnet/mm2d/mmupnp/cp/SearchDispatchResult;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAttemptedCount ()I
+	public final fun getFailedCount ()I
+	public final fun getHasSucceeded ()Z
+	public final fun getSucceededCount ()I
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public abstract interface class net/mm2d/mmupnp/cp/SearchTarget {
 	public abstract fun getValue ()Ljava/lang/String;
 }

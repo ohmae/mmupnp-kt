@@ -32,6 +32,7 @@ import net.mm2d.mmupnp.Service
 import net.mm2d.mmupnp.cp.ControlPoint
 import net.mm2d.mmupnp.cp.DiscoveryEvent
 import net.mm2d.mmupnp.cp.EventSubscription
+import net.mm2d.mmupnp.cp.SearchDispatchResult
 import net.mm2d.mmupnp.cp.SearchTarget
 import net.mm2d.mmupnp.host.ActionHandler
 import net.mm2d.mmupnp.host.DeviceHost
@@ -256,8 +257,11 @@ class VerificationUpnpControllerTest {
         override suspend fun sendSearch(
             target: SearchTarget,
             mx: Duration,
-        ) {
-        }
+        ): SearchDispatchResult =
+            SearchDispatchResult(
+                attemptedCount = 1,
+                succeededCount = 1,
+            )
 
         override suspend fun fetchDevice(
             location: String,
