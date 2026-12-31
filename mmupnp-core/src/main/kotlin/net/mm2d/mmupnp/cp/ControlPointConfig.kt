@@ -173,6 +173,6 @@ public class ControlPointConfig(
     public companion object {
         /** 既定の `USER-AGENT` ヘッダ値（UDA 1.1 形式）。 */
         public val DEFAULT_USER_AGENT: String =
-            "${System.getProperty("os.name", "OS")}/${System.getProperty("os.version", "1.0")} UPnP/1.1 mmupnp-kt/0.0.1"
+            "${System.getProperty("os.name", "OS")}/${System.getProperty("os.version", "1.0")} UPnP/1.1 mmupnp-kt/0.0.2"
     }
 }

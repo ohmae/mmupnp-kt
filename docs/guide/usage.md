@@ -23,7 +23,7 @@ DeviceHost を実装するための基本的な手順と注意点をまとめま
 
 ```kotlin
 dependencies {
-    implementation("net.mm2d.mmupnp:mmupnp-core:0.0.1")
+    implementation("net.mm2d.mmupnp:mmupnp-core:0.0.2")
 }
 ```
 

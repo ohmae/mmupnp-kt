@@ -21,7 +21,7 @@ package mmupnp
  */
 object Projects {
     const val GROUP_ID: String = "net.mm2d.mmupnp"
-    const val VERSION_NAME: String = "0.0.1"
+    const val VERSION_NAME: String = "0.0.2"
 
     object Jvm {
         const val TOOLCHAIN: Int = 25

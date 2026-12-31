@@ -44,7 +44,7 @@ Maven Central から `:mmupnp-core` を追加します。
 
 ```kotlin
 dependencies {
-    implementation("net.mm2d.mmupnp:mmupnp-core:0.0.1")
+    implementation("net.mm2d.mmupnp:mmupnp-core:0.0.2")
 }
 ```
 
