@@ -19,6 +19,8 @@ package net.mm2d.mmupnp.cp
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -57,6 +59,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
+import java.net.Socket
 import java.nio.charset.StandardCharsets
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
@@ -541,6 +544,65 @@ class SoapAndGenaIntegrationTest {
             } finally {
                 cp.stop()
                 fakeServer.stop()
+            }
+        }
+
+    @Test
+    fun `stop CALLBACKの名前解決中に停止しても購読が残らず再起動後に購読できる`(): Unit =
+        runBlocking {
+            val address = InetAddress.getByName("127.0.0.1")
+            val resolving = CompletableDeferred<Unit>()
+            val resume = CompletableDeferred<Unit>()
+            val host = DefaultDeviceHost(
+                device = sampleDeviceDefinition("uuid:00000000-0000-0000-0000-000000000505"),
+                config = DeviceHostConfig(
+                    interfaces = listOf(NetworkInterface.getByInetAddress(address)),
+                    allowLoopback = true,
+                    maxSubscriptionsPerService = 1,
+                ),
+                multicastPort = 19350,
+                hostResolver = HostResolver {
+                    resolving.complete(Unit)
+                    runBlocking { withTimeout(10.seconds) { resume.await() } }
+                    listOf(address)
+                },
+            )
+            fun subscribe(): Socket {
+                val endpoint = host.endpoints.value.first()
+                val socket = Socket(endpoint.address, endpoint.port)
+                socket.soTimeout = 5.seconds.inWholeMilliseconds.toInt()
+                val request = listOf(
+                    "SUBSCRIBE /event/0 HTTP/1.1",
+                    "HOST: ${endpoint.address}:${endpoint.port}",
+                    "CALLBACK: <http://callback.test:8080/notify>",
+                    "NT: upnp:event",
+                    "",
+                    "",
+                ).joinToString("\r\n")
+                socket.getOutputStream().write(request.toByteArray())
+                return socket
+            }
+
+            try {
+                host.start()
+                subscribe().use { socket ->
+                    withTimeout(5.seconds) { resolving.await() }
+                    val stopping = async(Dispatchers.Default) { host.stop() }
+                    // 接続が閉じた時点で購読のクリアは完了している。
+                    assertThat(socket.getInputStream().read()).isEqualTo(-1)
+                    resume.complete(Unit)
+                    stopping.await()
+                }
+                assertThat(host.subscriptionCount.value).isEqualTo(0)
+
+                host.start()
+                subscribe().use { socket ->
+                    assertThat(socket.getInputStream().bufferedReader().readLine()).startsWith("HTTP/1.1 200")
+                    assertThat(host.subscriptionCount.value).isEqualTo(1)
+                }
+            } finally {
+                resume.complete(Unit)
+                host.stop()
             }
         }
 

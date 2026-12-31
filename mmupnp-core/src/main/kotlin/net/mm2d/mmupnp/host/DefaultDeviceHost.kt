@@ -194,6 +194,8 @@ internal class DefaultDeviceHost(
     private val _endpoints: MutableStateFlow<List<HostedEndpoint>> = MutableStateFlow(emptyList())
     private val _subscriptionCount: MutableStateFlow<Int> = MutableStateFlow(0)
 
+    // 購読登録時は stateLock 内からも起動セッションを確認する。
+    @Volatile
     private var scopeJob: CompletableJob? = null
     private val boundInterfaces: MutableList<BoundInterface> = mutableListOf()
 
@@ -844,6 +846,10 @@ internal class DefaultDeviceHost(
         val initialGate = CompletableDeferred<Boolean>()
 
         synchronized(stateLock) {
+            // CALLBACK の名前解決中に停止・再起動した場合は旧セッションの購読を登録しない。
+            if (scopeJob !== hostScope.coroutineContext[Job]) {
+                return HttpServer.simpleErrorResponse(503, "Service Unavailable")
+            }
             evictExpiredSubscriptionsLocked()
             val countForService = subscriptionsBySid.values.count { it.serviceId == serviceId }
             if (countForService >= config.maxSubscriptionsPerService) {
