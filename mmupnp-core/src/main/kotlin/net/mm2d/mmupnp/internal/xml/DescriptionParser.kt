@@ -65,6 +65,9 @@ internal object DescriptionParser {
         xml: String,
     ): ServiceDescription {
         val root = XmlParser.parse(xml)
+        if (root.localName != "scpd") {
+            throw XmlParseException("Expected <scpd> as the root element of service description")
+        }
         val actions = root.child("actionList")
             ?.children("action")
             ?.mapNotNull(::parseAction)

@@ -141,12 +141,25 @@ class ControlPointFetchDeviceTest {
 
     @Test
     fun `fetchDevice 一部サービスのSCPD取得失敗時は該当サービスのdescriptionのみnullで成功する`() =
+        verifyPartialFailure(xmlResponse(SAMPLE_SCPD_XML), notFoundResponse())
+
+    @Test
+    fun `fetchDevice HTTP 200で空のSCPDとHTMLが返るとHTMLのサービスだけdescriptionがnullになる`() =
+        verifyPartialFailure(
+            xmlResponse("""<s:scpd xmlns:s="urn:schemas-upnp-org:service-1-0"/>"""),
+            xmlResponse("<html><body>Unavailable</body></html>"),
+        )
+
+    private fun verifyPartialFailure(
+        validResponse: HttpResponse,
+        brokenResponse: HttpResponse,
+    ) =
         runBlocking {
             val server = createTestServer { request ->
                 when (request.target) {
                     "/device.xml" -> xmlResponse(TWO_SERVICES_DDD_XML)
-                    "/scpd/content.xml" -> xmlResponse(SAMPLE_SCPD_XML)
-                    "/scpd/broken.xml" -> notFoundResponse()
+                    "/scpd/content.xml" -> validResponse
+                    "/scpd/broken.xml" -> brokenResponse
                     else -> notFoundResponse()
                 }
             }
@@ -161,7 +174,7 @@ class ControlPointFetchDeviceTest {
                 val okService = device.findServiceById("urn:upnp-org:serviceId:ContentDirectory")
                 val brokenService = device.findServiceById("urn:upnp-org:serviceId:BrokenService")
                 assertThat(okService?.description).isNotNull()
-                assertThat(brokenService?.description).isNull()
+                assertThat(checkNotNull(brokenService).description).isNull()
             } finally {
                 cp.close()
                 server.stop()
