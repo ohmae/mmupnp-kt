@@ -78,6 +78,49 @@ class XmlParserAndDescriptionTest {
     }
 
     @Test
+    fun `埋め込みデバイスのDDDまたはSCPDだけが変わると構成番号が変わる`() {
+        val service = ServiceDefinition(
+            serviceType = "urn:schemas-upnp-org:service:Sample:1",
+            serviceId = "urn:upnp-org:serviceId:Sample",
+            actions = emptyList(),
+            stateVariables = emptyList(),
+        )
+        val child = DeviceDefinition(
+            udn = "uuid:00000000-0000-0000-0000-000000000002",
+            deviceType = "urn:schemas-upnp-org:device:Basic:1",
+            friendlyName = "Child",
+            manufacturer = "mm2d.net",
+            modelName = "TestModel",
+            services = listOf(service),
+        )
+        val root = child.copy(
+            udn = "uuid:00000000-0000-0000-0000-000000000001",
+            services = listOf(service.copy(serviceId = "urn:upnp-org:serviceId:Root")),
+        )
+
+        fun configId(
+            embedded: DeviceDefinition,
+        ): Int {
+            val device = root.copy(embeddedDevices = listOf(embedded))
+            val services = DescriptionGenerator.resolveServices(device)
+            val id = DescriptionGenerator.calculateConfigId(device, services)
+            val attribute = "configId=\"$id\""
+            assertThat(DescriptionGenerator.generateDeviceDescription(device, services, id)).contains(attribute)
+            for (definition in services.keys) {
+                assertThat(DescriptionGenerator.generateServiceDescription(definition, id)).contains(attribute)
+            }
+            return id
+        }
+
+        val original = configId(child)
+        assertThat(configId(child.copy(friendlyName = "Changed"))).isNotEqualTo(original)
+        val variable = StateVariable(name = "Status", dataType = "string", sendEvents = false)
+        val changed = service.copy(stateVariables = listOf(variable))
+        assertThat(configId(child.copy(services = listOf(changed)))).isNotEqualTo(original)
+        assertThat(configId(child)).isEqualTo(original)
+    }
+
+    @Test
     fun `DescriptionGeneratorとDescriptionParser DDDとSCPDを往復変換できる`() {
         val serviceDef = ServiceDefinition(
             serviceType = "urn:schemas-upnp-org:service:Sample:1",
@@ -140,7 +183,7 @@ class XmlParserAndDescriptionTest {
             location = "http://192.168.1.20:49152/description.xml",
         )
         val parsedScpd = DescriptionParser.parseServiceDescription(
-            resolved.getValue(serviceDef).scpdXml,
+            DescriptionGenerator.generateServiceDescription(serviceDef, 1),
         )
 
         assertThat(parsedDevice.udn).isEqualTo(deviceDef.udn)

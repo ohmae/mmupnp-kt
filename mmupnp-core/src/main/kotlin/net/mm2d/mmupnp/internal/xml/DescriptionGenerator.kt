@@ -22,16 +22,16 @@ import net.mm2d.mmupnp.host.DeviceHost
 import net.mm2d.mmupnp.host.ServiceDefinition
 import net.mm2d.mmupnp.internal.http.HttpServer
 import java.net.URI
+import java.security.MessageDigest
 
 /**
- * 配信パスを確定済みのサービス定義と生成済み SCPD XML の組。
+ * サービス定義と確定した配信パスの組。
  */
 internal data class ResolvedHostedService(
     val definition: ServiceDefinition,
     val scpdPath: String,
     val controlPath: String,
     val eventSubPath: String,
-    val scpdXml: String,
 )
 
 /**
@@ -82,7 +82,6 @@ internal object DescriptionGenerator {
                     scpdPath = scpdPath,
                     controlPath = controlPath,
                     eventSubPath = eventSubPath,
-                    scpdXml = generateServiceDescription(service),
                 )
             }
             for (embedded in current.embeddedDevices) {
@@ -91,6 +90,22 @@ internal object DescriptionGenerator {
         }
         visit(device)
         return result
+    }
+
+    // configId 自身を固定して全記述をハッシュし、UDA 1.1 の自由割当範囲の24ビットを使う。
+    fun calculateConfigId(
+        device: DeviceDefinition,
+        resolvedServices: Map<ServiceDefinition, ResolvedHostedService>,
+    ): Int {
+        val digest = MessageDigest.getInstance("SHA-256")
+        digest.update(generateDeviceDescription(device, resolvedServices, 0).toByteArray())
+        for (service in resolvedServices.values) {
+            digest.update(generateServiceDescription(service.definition, 0).toByteArray())
+        }
+        val hash = digest.digest()
+        return ((hash[0].toInt() and 0xff) shl 16) or
+            ((hash[1].toInt() and 0xff) shl 8) or
+            (hash[2].toInt() and 0xff)
     }
 
     /**
@@ -130,12 +145,13 @@ internal object DescriptionGenerator {
      */
     fun generateServiceDescription(
         service: ServiceDefinition,
+        configId: Int,
     ): String {
         val writer = XmlWriter()
         writer.declaration()
         writer.element(
             name = "scpd",
-            attributes = mapOf("xmlns" to SERVICE_NAMESPACE),
+            attributes = mapOf("xmlns" to SERVICE_NAMESPACE, "configId" to configId.toString()),
             indent = 0,
         ) {
             element(name = "specVersion", indent = 1) {

@@ -150,8 +150,8 @@ internal class DefaultDeviceHost(
 
     // lifecycleMutex 内で起動ごとに採番する。
     private var lastBootId: Int = ((System.currentTimeMillis() / 1000L) and Int.MAX_VALUE.toLong()).toInt()
-    private val configId: Int = 1
     private val resolvedServices = DescriptionGenerator.resolveServices(device)
+    private val configId: Int = DescriptionGenerator.calculateConfigId(device, resolvedServices)
     private val servicesById: Map<String, ResolvedHostedService> =
         resolvedServices.values.associateBy { it.definition.serviceId }
     private val servicesByControlPath: Map<String, ResolvedHostedService> =
@@ -173,7 +173,7 @@ internal class DefaultDeviceHost(
         )
         .toByteArray(StandardCharsets.UTF_8)
     private val scpdByPath: Map<String, ByteArray> = resolvedServices.values.associate { service ->
-        service.scpdPath to service.scpdXml.toByteArray(StandardCharsets.UTF_8)
+        service.scpdPath to DescriptionGenerator.generateServiceDescription(service.definition, configId).toByteArray()
     }
     private val advertisedTargets: List<AdvertisedTarget> = buildAdvertisedTargets(device)
 
