@@ -90,10 +90,25 @@ internal class DefaultDeviceHost(
     private val onHttpServerBound: ((Int) -> Unit)? = null,
     private val onBeforeSubscribeResponse: (suspend () -> Unit)? = null,
 ) : DeviceHost {
-    private data class AdvertisedTarget(
+    internal data class AdvertisedTarget(
         val nt: String,
         val usn: String,
-    )
+    ) {
+        fun match(
+            st: String,
+        ): AdvertisedTarget? {
+            if (st == SsdpMessage.SSDP_ALL || st == nt) {
+                return this
+            }
+            if (!nt.startsWith("urn:") || !isCompatibleType(st, nt)) {
+                return null
+            }
+            if (st.substringAfterLast(':').any { it !in '0'..'9' }) {
+                return null
+            }
+            return AdvertisedTarget(st, "${usn.substringBefore("::")}::$st")
+        }
+    }
 
     private data class BoundInterface(
         val httpServer: HttpServer,
@@ -556,9 +571,7 @@ internal class DefaultDeviceHost(
         if (remotePort <= 0) {
             return
         }
-        val matches = advertisedTargets.filter { target ->
-            st == SsdpMessage.SSDP_ALL || target.nt == st
-        }
+        val matches = advertisedTargets.mapNotNull { it.match(st) }
         if (matches.isEmpty()) {
             return
         }
@@ -680,7 +693,7 @@ internal class DefaultDeviceHost(
             )
         }
 
-        if (!isCompatibleServiceType(parsed.serviceType, service.definition.serviceType)) {
+        if (!isCompatibleType(parsed.serviceType, service.definition.serviceType)) {
             return soapFaultResponse(
                 request = request,
                 fault = ActionResult.Fault(UpnpError.INVALID_ACTION),
@@ -1064,26 +1077,6 @@ internal class DefaultDeviceHost(
         }
     }
 
-    private fun isCompatibleServiceType(
-        requested: String,
-        defined: String,
-    ): Boolean {
-        if (requested == defined) {
-            return true
-        }
-        val reqColon = requested.lastIndexOf(':')
-        val defColon = defined.lastIndexOf(':')
-        if (reqColon <= 0 || defColon <= 0) {
-            return false
-        }
-        if (requested.substring(0, reqColon) != defined.substring(0, defColon)) {
-            return false
-        }
-        val reqVersion = requested.substring(reqColon + 1).toIntOrNull() ?: return false
-        val defVersion = defined.substring(defColon + 1).toIntOrNull() ?: return false
-        return reqVersion in 1..defVersion
-    }
-
     private fun buildAdvertisedTargets(
         root: DeviceDefinition,
     ): List<AdvertisedTarget> {
@@ -1126,6 +1119,26 @@ internal class DefaultDeviceHost(
     }
 
     internal companion object {
+        private fun isCompatibleType(
+            requested: String,
+            defined: String,
+        ): Boolean {
+            if (requested == defined) {
+                return true
+            }
+            val reqColon = requested.lastIndexOf(':')
+            val defColon = defined.lastIndexOf(':')
+            if (reqColon <= 0 || defColon <= 0) {
+                return false
+            }
+            if (requested.substring(0, reqColon) != defined.substring(0, defColon)) {
+                return false
+            }
+            val reqVersion = requested.substring(reqColon + 1).toIntOrNull() ?: return false
+            val defVersion = defined.substring(defColon + 1).toIntOrNull() ?: return false
+            return reqVersion in 1..defVersion
+        }
+
         private val HOST_ALLOWED_METHODS: Set<String> = setOf("GET", "HEAD", "POST", "SUBSCRIBE", "UNSUBSCRIBE")
         private val SUBSCRIPTION_CHECK_INTERVAL: Duration = 5.seconds
         private const val SUBSCRIPTION_QUEUE_CAPACITY: Int = 64
