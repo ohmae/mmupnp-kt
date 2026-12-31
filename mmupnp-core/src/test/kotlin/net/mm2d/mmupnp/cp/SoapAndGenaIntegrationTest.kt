@@ -55,8 +55,8 @@ import net.mm2d.mmupnp.internal.net.NetworkInterfaces
 import net.mm2d.mmupnp.internal.net.TargetUrlValidationException
 import net.mm2d.mmupnp.internal.net.TargetUrlValidator
 import net.mm2d.mmupnp.internal.soap.SoapCodec
-import org.junit.Assert.assertThrows
 import net.mm2d.mmupnp.internal.ssdp.SsdpMessage
+import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.io.IOException
 import java.net.InetAddress
@@ -292,6 +292,12 @@ class SoapAndGenaIntegrationTest {
                 config = DeviceHostConfig(interfaces = listOf(loopback), allowLoopback = true),
                 multicastPort = 19297,
             )
+            val otherUdn = "uuid:00000000-0000-0000-0000-000000000510"
+            val otherHost = DefaultDeviceHost(
+                device = sampleDeviceDefinition(otherUdn),
+                config = DeviceHostConfig(interfaces = listOf(loopback), allowLoopback = true),
+                multicastPort = 19299,
+            )
             var fetches = 0
             val cp = DefaultControlPoint(
                 config = ControlPointConfig(interfaces = listOf(loopback), allowLoopback = true),
@@ -350,13 +356,39 @@ class SoapAndGenaIntegrationTest {
                     }
                     yield()
                     assertThat(fetches).isEqualTo(1)
+                    otherHost.start()
+                    val otherResponse = SsdpMessage.buildSearchResponse(
+                        location = otherHost.endpoints.value.first().descriptionUrl,
+                        st = SsdpMessage.ROOT_DEVICE,
+                        usn = "$otherUdn::upnp:rootdevice",
+                        maxAge = 60.seconds,
+                        server = "Test/1.0 UPnP/1.1",
+                        bootId = 3,
+                        configId = 1,
+                    )
+                    cp.receiveForTest(checkNotNull(SsdpMessage.parse(otherResponse)), network, this@runBlocking)
+                    val other = cp.devices.first { it.size == 2 }.single { it.udn == otherUdn }
+                    val unaffected = cp.subscribe(other.findServiceById(serviceId)!!)
                     val updated = async(start = CoroutineStart.UNDISPATCHED) { cp.events.first() }
+                    val finished = async { subscription.events.toList() }
                     notify(4, SsdpMessage.NTS_ALIVE)
+                    assertThat(cp.activeSubscriptionCountForTest()).isEqualTo(1)
+                    finished.await()
                     assertThat(updated.await()).isInstanceOf(DiscoveryEvent.Updated::class.java)
-                    assertThat(fetches).isEqualTo(2)
+                    assertThat(fetches).isEqualTo(3)
+
+                    val service = cp.devices.value.single { it.udn == udn }.findServiceById(serviceId)!!
+                    val renewed = cp.subscribe(service)
+                    renewed.events.first()
+                    notify(4, SsdpMessage.NTS_BYEBYE)
+                    assertThat(cp.devices.value).containsExactly(other)
+                    assertThat(cp.activeSubscriptionCountForTest()).isEqualTo(1)
+                    assertThat(renewed.events.toList()).isEmpty()
+                    assertThat(unaffected.renew(requestedTimeout = 60.seconds)).isEqualTo(60.seconds)
                 }
             } finally {
                 cp.close()
+                otherHost.stop()
                 host.stop()
             }
         }

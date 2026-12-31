@@ -518,15 +518,22 @@ internal class DefaultControlPoint(
             if (activeSessionJob !== sessionJob) {
                 return
             }
+            val existing = trackedDevices.values.firstNotNullOfOrNull { routes ->
+                routes[interfaceInfo]?.takeIf { it.advertisement == advertisement }
+            }
+            val route = noticeUdn?.let { trackedDevices[it]?.get(interfaceInfo) } ?: existing
+            // 予告済みの変更では、登録済みの BOOTID はすでに次の値になっている。
+            if (route?.bootId != null && bootId != null &&
+                route.bootId != bootId && route.bootId != effectiveBootId
+            ) {
+                genaEventManager.invalidateSubscriptions(route.device, interfaceInfo)
+            }
             val current = inFlightByAdvertisement[advertisement]
             // ssdp:update は次の BOOTID を即時に反映し、max-age がなければ広告期限を維持する。
             if (current != null && matches(current.bootId, current.configId)) {
                 current.bootId = effectiveBootId
                 if (!update || maxAge != null) current.expiresAt = expiresAt
                 return
-            }
-            val existing = trackedDevices.values.firstNotNullOfOrNull { routes ->
-                routes[interfaceInfo]?.takeIf { it.advertisement == advertisement }
             }
             if (existing != null && matches(existing.bootId, existing.configId)) {
                 existing.bootId = effectiveBootId
@@ -722,6 +729,9 @@ internal class DefaultControlPoint(
         synchronized(stateLock) {
             if (activeSessionJob !== sessionJob) {
                 return
+            }
+            trackedDevices[udn]?.get(interfaceInfo)?.let {
+                genaEventManager.invalidateSubscriptions(it.device, interfaceInfo)
             }
             val byebyeSeq = ++eventSequence
             // 進行中の旧取得が存在する場合に限り、その判定に必要な期間だけ下限シーケンスを保持する

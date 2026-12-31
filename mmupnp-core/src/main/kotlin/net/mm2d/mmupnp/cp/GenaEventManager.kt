@@ -33,6 +33,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import net.mm2d.mmupnp.Device
 import net.mm2d.mmupnp.Service
 import net.mm2d.mmupnp.internal.gena.GenaCodec
 import net.mm2d.mmupnp.internal.http.HttpClient
@@ -255,8 +256,8 @@ internal class GenaEventManager(
             val grantedAt = timeSource.markNow()
 
             synchronized(lock) {
-                if (activeSessionJob !== sessionJob || !sessionJob.isActive) {
-                    throw IllegalStateException("ControlPoint stopped during SUBSCRIBE")
+                if (entry.ended.get() || activeSessionJob !== sessionJob || !sessionJob.isActive) {
+                    throw IllegalStateException("Subscription invalidated during SUBSCRIBE")
                 }
                 entry.sid = sid
                 entry.currentTimeout = actualTimeout
@@ -820,6 +821,25 @@ internal class GenaEventManager(
         if (entry.renewCompletion === completion) {
             entry.renewCompletion = null
         }
+    }
+
+    // 同じ機器の埋め込みデバイスも含め、広告を受けた経路の購読だけを終了する。
+    fun invalidateSubscriptions(
+        device: Device,
+        interfaceInfo: NetworkInterfaceInfo,
+    ) {
+        val urls = mutableSetOf<String>()
+        fun collectUrls(
+            current: Device,
+        ) {
+            current.services.mapTo(urls) { it.eventSubUrl.trim() }
+            current.embeddedDevices.forEach(::collectUrls)
+        }
+        collectUrls(device)
+        val entries = synchronized(lock) {
+            entriesByToken.values.filter { it.sourceInterface == interfaceInfo && it.eventSubUrl in urls }
+        }
+        entries.forEach { terminateEntry(it, cause = null) }
     }
 
     private fun terminateEntry(
