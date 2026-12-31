@@ -156,7 +156,8 @@ public class DeviceDefinition(
  * @property serviceId サービス識別子（例: `urn:upnp-org:serviceId:Sample`）
  * @property scpdPath サービス記述 XML を配信するパス（空の場合は自動割り当て）
  * @property controlPath SOAP 制御を受け付けるパス（空の場合は自動割り当て）
- * @property eventSubPath GENA イベント購読を受け付けるパス（空の場合は自動割り当て）
+ * @property eventSubPath GENA イベント購読を受け付けるパス（空の場合は自動割り当て）。
+ *   イベント対象の状態変数がない場合は購読パスを公開しない。
  * @property actions サービスが公開するアクション一覧（変更不可）
  * @property stateVariables サービスが公開する状態変数一覧（変更不可）
  */

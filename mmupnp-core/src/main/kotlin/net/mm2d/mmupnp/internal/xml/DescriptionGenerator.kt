@@ -81,7 +81,7 @@ internal object DescriptionGenerator {
                     definition = service,
                     scpdPath = scpdPath,
                     controlPath = controlPath,
-                    eventSubPath = eventSubPath,
+                    eventSubPath = if (service.stateVariables.any { it.sendEvents }) eventSubPath else "",
                 )
             }
             for (embedded in current.embeddedDevices) {

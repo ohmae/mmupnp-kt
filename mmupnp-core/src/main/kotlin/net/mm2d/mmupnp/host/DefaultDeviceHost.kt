@@ -157,7 +157,9 @@ internal class DefaultDeviceHost(
     private val servicesByControlPath: Map<String, ResolvedHostedService> =
         resolvedServices.values.associateBy { it.controlPath }
     private val servicesByEventSubPath: Map<String, ResolvedHostedService> =
-        resolvedServices.values.associateBy { it.eventSubPath }
+        resolvedServices.values
+            .filter { it.eventSubPath.isNotEmpty() }
+            .associateBy { it.eventSubPath }
     private val eventedVariablesByServiceId: Map<String, Set<String>> =
         resolvedServices.values.associate { resolved ->
             resolved.definition.serviceId to resolved.definition.stateVariables

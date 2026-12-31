@@ -172,6 +172,19 @@ class XmlParserAndDescriptionTest {
             services = listOf(serviceDef),
         )
 
+        val silent = serviceDef.copy(
+            serviceId = "urn:upnp-org:serviceId:Silent",
+            stateVariables = serviceDef.stateVariables.map { it.copy(sendEvents = false) },
+        )
+        val mixed = deviceDef.copy(services = listOf(serviceDef, silent))
+        val mixedXml = DescriptionGenerator.generateDeviceDescription(
+            mixed,
+            DescriptionGenerator.resolveServices(mixed),
+            1,
+        )
+        assertThat(mixedXml).contains("<eventSubURL>/event/0</eventSubURL>")
+        assertThat(mixedXml).contains("<eventSubURL></eventSubURL>")
+
         val resolved = DescriptionGenerator.resolveServices(deviceDef)
         val dddXml = DescriptionGenerator.generateDeviceDescription(
             device = deviceDef,

@@ -670,8 +670,14 @@ class SoapAndGenaIntegrationTest {
             val address = InetAddress.getByName("127.0.0.1")
             val resolving = CompletableDeferred<Unit>()
             val resume = CompletableDeferred<Unit>()
+            val device = sampleDeviceDefinition("uuid:00000000-0000-0000-0000-000000000505")
+            val silent = device.services.single().copy(
+                serviceId = "urn:upnp-org:serviceId:Silent",
+                stateVariables = listOf(StateVariable("InternalNote", "string", sendEvents = false)),
+                actions = emptyList(),
+            )
             val host = DefaultDeviceHost(
-                device = sampleDeviceDefinition("uuid:00000000-0000-0000-0000-000000000505"),
+                device = device.copy(services = device.services + silent),
                 config = DeviceHostConfig(
                     interfaces = listOf(NetworkInterface.getByInetAddress(address)),
                     allowLoopback = true,
@@ -684,12 +690,14 @@ class SoapAndGenaIntegrationTest {
                     listOf(address)
                 },
             )
-            fun subscribe(): Socket {
+            fun subscribe(
+                path: String = "/event/0",
+            ): Socket {
                 val endpoint = host.endpoints.value.first()
                 val socket = Socket(endpoint.address, endpoint.port)
                 socket.soTimeout = 5.seconds.inWholeMilliseconds.toInt()
                 val request = listOf(
-                    "SUBSCRIBE /event/0 HTTP/1.1",
+                    "SUBSCRIBE $path HTTP/1.1",
                     "HOST: ${endpoint.address}:${endpoint.port}",
                     "CALLBACK: <http://callback.test:8080/notify>",
                     "NT: upnp:event",
@@ -702,6 +710,9 @@ class SoapAndGenaIntegrationTest {
 
             try {
                 host.start()
+                subscribe("/event/1").use { socket ->
+                    assertThat(socket.getInputStream().bufferedReader().readLine()).startsWith("HTTP/1.1 404")
+                }
                 subscribe().use { socket ->
                     withTimeout(5.seconds) { resolving.await() }
                     val stopping = async(Dispatchers.Default) { host.stop() }
