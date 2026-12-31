@@ -607,6 +607,112 @@ class SoapAndGenaIntegrationTest {
         }
 
     @Test
+    fun `GENA 配信待ちに購読期限が切れると差分通知を送信しない`(): Unit =
+        verifyQueuedNotification(renew = false)
+
+    @Test
+    fun `GENA 配信待ちに購読を延長すると旧期限後も差分通知を送信する`(): Unit =
+        verifyQueuedNotification(renew = true)
+
+    private fun verifyQueuedNotification(
+        renew: Boolean,
+    ): Unit =
+        runBlocking {
+            val address = InetAddress.getByName("127.0.0.1")
+            val clock = TestTimeSource()
+            val host = DefaultDeviceHost(
+                device = sampleDeviceDefinition(),
+                config = DeviceHostConfig(
+                    interfaces = listOf(NetworkInterface.getByInetAddress(address)),
+                    allowLoopback = true,
+                ),
+                multicastPort = 19351,
+                timeSource = clock,
+                subscriptionCheckInterval = 60.seconds,
+            )
+            val initial = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val next = CompletableDeferred<String?>()
+            val callback = HttpServer(
+                port = 0,
+                bindAddress = address,
+                serverHeader = "Test/1.0 UPnP/1.1 Fake/1.0",
+                readTimeout = 5.seconds,
+                totalTimeout = 5.seconds,
+                maxHeaderBytes = 16 * 1024,
+                maxBodyBytes = 64 * 1024,
+                maxConcurrentConnections = 8,
+                allowedMethods = setOf("NOTIFY"),
+                handler = { request ->
+                    val seq = request.headers["SEQ"]
+                    if (seq == "0") {
+                        initial.complete(Unit)
+                        release.await()
+                    } else {
+                        next.complete(seq)
+                    }
+                    HttpResponse(
+                        version = request.version,
+                        statusCode = 200,
+                        reasonPhrase = "OK",
+                        headers = HttpHeaders.EMPTY,
+                    )
+                },
+            )
+            val rawClient = HttpClient(
+                urlValidator = TargetUrlValidator(
+                    policy = UrlValidationPolicy.LOCAL_NETWORK_ONLY,
+                    allowLoopback = true,
+                ),
+                connectTimeout = 5.seconds,
+                readTimeout = 5.seconds,
+                totalTimeout = 5.seconds,
+                maxRedirects = 0,
+                maxHeaderBytes = 16 * 1024,
+                maxBodyBytes = 64 * 1024,
+                userAgent = "Test/1.0",
+            )
+            val port = callback.start(this)
+            try {
+                host.start()
+                val endpoint = host.endpoints.value.first()
+                val url = "http://${endpoint.address}:${endpoint.port}/event/0"
+                val response = rawClient.request(
+                    method = "SUBSCRIBE",
+                    url = url,
+                    headers = HttpHeaders.of(
+                        "CALLBACK" to "<http://127.0.0.1:$port/notify>",
+                        "NT" to "upnp:event",
+                        "TIMEOUT" to "Second-1",
+                    ),
+                )
+                assertThat(response.statusCode).isEqualTo(200)
+                withTimeout(5.seconds) { initial.await() }
+                host.updateStateVariables(serviceId, mapOf("LastMessage" to "Updated"))
+                if (renew) {
+                    val renewal = rawClient.request(
+                        method = "SUBSCRIBE",
+                        url = url,
+                        headers = HttpHeaders.of("SID" to response.headers["SID"]!!, "TIMEOUT" to "Second-10"),
+                    )
+                    assertThat(renewal.statusCode).isEqualTo(200)
+                }
+                clock += 2.seconds
+                release.complete(Unit)
+                if (renew) {
+                    assertThat(withTimeout(5.seconds) { next.await() }).isEqualTo("1")
+                } else {
+                    withTimeout(5.seconds) { host.subscriptionCount.first { it == 0 } }
+                    assertThat(next.isCompleted).isFalse()
+                }
+            } finally {
+                release.complete(Unit)
+                host.stop()
+                callback.stop()
+            }
+        }
+
+    @Test
     fun `GENA DeviceHostのCALLBACK同一セグメント拒否・ヘッダ違反・有効期限切れが仕様通りに処理される`(): Unit =
         runBlocking {
             val loopback = NetworkInterface.getByInetAddress(InetAddress.getLoopbackAddress())

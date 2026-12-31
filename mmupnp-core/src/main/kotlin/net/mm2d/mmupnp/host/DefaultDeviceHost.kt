@@ -978,12 +978,29 @@ internal class DefaultDeviceHost(
         return removed
     }
 
+    private fun isSubscriptionActive(
+        sid: String,
+    ): Boolean =
+        synchronized(stateLock) {
+            val subscription = subscriptionsBySid[sid] ?: return@synchronized false
+            if (subscription.expiresAt.hasPassedNow()) {
+                removeSubscriptionLocked(sid)
+                subscription.stopDelivery()
+                false
+            } else {
+                true
+            }
+        }
+
     private suspend fun deliverNotification(
         sid: String,
         notification: PendingNotification,
         callbackUrls: List<String>,
         sourceInterface: NetworkInterfaceInfo,
     ) {
+        if (!isSubscriptionActive(sid)) {
+            return
+        }
         val bodyBytes = GenaCodec
             .buildPropertySetXml(notification.properties)
             .toByteArray(StandardCharsets.UTF_8)
@@ -1005,6 +1022,10 @@ internal class DefaultDeviceHost(
                 }
             } catch (_: TargetUrlValidationException) {
                 continue
+            }
+            // URL の検証中や別の配信先の応答待ちにも購読期限を迎え得る。
+            if (!isSubscriptionActive(sid)) {
+                return
             }
             val delivered = try {
                 val response = eventHttpClient.requestValidated(
